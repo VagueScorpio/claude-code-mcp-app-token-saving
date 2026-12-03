@@ -1,3 +1,98 @@
-# Claude Code MCP App Token Saving
+# `claude-token-saver-memory`
 
-Token saving MCP app for Claude Code.
+Cross-platform (**Windows & Linux**) local Model Context Protocol (MCP) server that gives Claude Code a **structured, query-on-demand working memory** backed by SQLite FTS5 + `sqlite-vec`, local ONNX embeddings (`BAAI/bge-small-en-v1.5` via `fastembed`), Tree-sitter Python AST skeletonization, log/diff compaction, and automated `SessionStart` / `PreCompact` hooks.
+
+See [docs/DESIGN.md](docs/DESIGN.md) for the full architecture and data model.
+
+---
+
+## Features
+
+- **4 Token-Minimized MCP Tools** (progressive disclosure):
+  - `memory_checkpoint` — saves concise (`<= 100` token) decisions, bug root causes, architecture notes, `task_state` deltas, or `file_summary` entries; hashes `file_refs` and deduplicates near-identical entries (`cosine >= 0.92`).
+  - `memory_recall` — hybrid FTS5 BM25 + vector search (Reciprocal Rank Fusion) packed strictly within `token_budget`, automatically flagging `[STALE]` / `[MISSING]` files.
+  - `memory_expand` — fetches `raw_context` on demand for a single `memory_id`.
+  - `compact_artifact` — strips Python function bodies via `tree-sitter-python` (cached by SHA-256), folds noisy test/build logs (ANSI strip, passing test fold, stack-frame collapse, error dedup), and compacts git diffs (lockfile folding).
+- **Cross-Platform by Design (Windows + Linux Mint):**
+  - Pure Python + prebuilt wheels (`sqlite-vec`, `fastembed`/`onnxruntime`, `tree-sitter-python`) — **no Visual Studio C++ Build Tools** needed on Windows.
+  - LF-normalized SHA-256 hashing and POSIX-normalized `file_refs` so Windows CRLF and Linux LF checkouts never cause false stale warnings.
+  - SQLite WAL mode + `busy_timeout=5000` + forced UTF-8 `stdio` streams.
+  - Unified Python CLI hooks (`SessionStart` & `PreCompact`) — zero `.sh` / `.ps1` scripts required.
+  - Graceful fallback: lazy-loads ONNX embeddings for fast cold starts and falls back cleanly to NumPy cosine or FTS5-only if offline.
+
+---
+
+## Quickstart (Windows & Linux)
+
+### 1. Install `uv` (if not already installed)
+
+**Windows (PowerShell):**
+```powershell
+winget install --id=astral-sh.uv -e
+```
+
+**Linux Mint / Ubuntu (Bash):**
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+### 2. Install `claude-token-saver-memory`
+
+From the repository root (works identically in PowerShell and Bash):
+
+```bash
+uv tool install .
+```
+
+*(For local development: `uv sync --group dev` and run via `uv run claude-token-saver-memory ...`.)*
+
+### 3. Verify Environment & Pre-warm ONNX Model
+
+```bash
+claude-token-saver-memory doctor --warmup
+```
+
+This checks SQLite FTS5, `sqlite-vec`, `tree-sitter-python`, and caches the ~33 MB quantized `BAAI/bge-small-en-v1.5` ONNX model locally for 100% offline semantic search.
+
+### 4. Register with Claude Code (MCP + Hooks + `CLAUDE.md`)
+
+```bash
+claude-token-saver-memory install --claude-md --register-mcp
+```
+
+Or register the MCP server manually at user scope:
+
+```bash
+claude mcp add -s user claude-token-saver-memory -- claude-token-saver-memory serve
+```
+
+---
+
+## CLI Commands
+
+| Command | Description |
+| --- | --- |
+| `claude-token-saver-memory serve` | Runs the local `stdio` MCP server. |
+| `claude-token-saver-memory hook session-start` | Emits `<session-bootstrap>` (`<= 300` tokens) for Claude Code's `SessionStart` hook. |
+| `claude-token-saver-memory hook pre-compact` | Extracts unsaved state deltas and file hashes from the transcript JSONL before `/compact`. |
+| `claude-token-saver-memory install` | Safely backs up and updates `~/.claude/settings.json` with hooks (add `--claude-md`, `--register-mcp`, or `--uninstall`). |
+| `claude-token-saver-memory status` | Shows active memories, cache counts, and estimated tokens saved for the current repo. |
+| `claude-token-saver-memory doctor [--warmup]` | Verifies FTS5, `sqlite-vec`, `tree-sitter-python`, and ONNX embeddings. |
+
+## Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CLAUDE_MEMORY_DIR` | `~/.claude/mcp-memory` | Directory storing per-repository SQLite `.db` files. |
+| `CLAUDE_MEMORY_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | `fastembed` ONNX embedding model name. |
+| `CLAUDE_MEMORY_DISABLE_EMBEDDINGS` | `false` | Set to `1` / `true` to run in pure FTS5 mode with zero embedding model load. |
+
+---
+
+## Development & Testing
+
+```bash
+uv sync --group dev
+uv run ruff check src tests
+uv run pytest -v
+```

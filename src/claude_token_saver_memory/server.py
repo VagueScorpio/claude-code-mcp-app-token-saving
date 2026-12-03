@@ -1,0 +1,297 @@
+"""Token-minimized FastMCP stdio server exposing the 4 working-memory tools."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from typing import Any, Literal
+
+from mcp.server.fastmcp import FastMCP
+
+from claude_token_saver_memory.compaction.router import compact_artifact_content
+from claude_token_saver_memory.config import (
+    DEFAULT_COMPACT_MAX_TOKENS,
+    DEFAULT_EXPAND_MAX_TOKENS,
+    DEFAULT_RECALL_BUDGET,
+    Config,
+    configure_utf8_stdio,
+)
+from claude_token_saver_memory.db.store import MemoryStore
+from claude_token_saver_memory.embeddings.provider import (
+    EmbeddingProvider,
+    FastEmbedProvider,
+    NullEmbeddingProvider,
+)
+from claude_token_saver_memory.files import normalize_rel_path, resolve_project_path
+from claude_token_saver_memory.project import ProjectContext, detect_project_context
+
+CategoryLiteral = Literal["decision", "bugfix", "architecture", "task_state", "file_summary"]
+ArtifactKindLiteral = Literal["auto", "code", "log", "diff"]
+
+
+class MemoryService:
+    """Testable service facade backing the 4 MCP tools."""
+
+    def __init__(
+        self,
+        config: Config | None = None,
+        embedder: EmbeddingProvider | None = None,
+    ) -> None:
+        self.config = config or Config.from_env()
+        if embedder is not None:
+            self.embedder = embedder
+        elif self.config.disable_embeddings:
+            self.embedder = NullEmbeddingProvider()
+        else:
+            self.embedder = FastEmbedProvider(model_name=self.config.embed_model)
+
+    def _context_and_store(self, cwd: str | None) -> tuple[ProjectContext, MemoryStore]:
+        ctx = detect_project_context(cwd)
+        store = MemoryStore(
+            db_path=self.config.db_path_for(ctx.project_hash),
+            embedder=self.embedder,
+            busy_timeout_ms=self.config.sqlite_busy_timeout_ms,
+            dedup_threshold=self.config.dedup_threshold,
+        )
+        return ctx, store
+
+    def memory_checkpoint(
+        self,
+        category: CategoryLiteral,
+        summary: str,
+        raw_context: str | None = None,
+        file_refs: list[str] | None = None,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        ctx, store = self._context_and_store(cwd)
+        res = store.checkpoint(
+            project_hash=ctx.project_hash,
+            branch=ctx.branch,
+            project_root=ctx.root,
+            category=category,
+            summary=summary,
+            raw_context=raw_context,
+            file_refs=file_refs,
+        )
+        out: dict[str, Any] = {
+            "id": res.id,
+            "status": res.status,
+            "category": res.category,
+            "branch": ctx.branch,
+            "summary": res.summary,
+            "token_cost": res.token_cost,
+            "file_refs_count": len(res.file_refs),
+        }
+        if res.summary_truncated:
+            out["warning"] = "summary exceeded 100-token cap and was truncated"
+        if res.similarity is not None:
+            out["similarity"] = res.similarity
+        return out
+
+    def memory_recall(
+        self,
+        query: str,
+        token_budget: int = DEFAULT_RECALL_BUDGET,
+        category: CategoryLiteral | None = None,
+        branch: str | None = None,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        ctx, store = self._context_and_store(cwd)
+        target_branch = branch.strip() if branch and branch.strip() else ctx.branch
+        res = store.recall(
+            project_hash=ctx.project_hash,
+            branch=target_branch,
+            project_root=ctx.root,
+            query=query,
+            token_budget=token_budget,
+            category=category,
+        )
+        return {
+            "branch": target_branch,
+            "search_mode": res.search_mode,
+            "tokens_used": res.tokens_used,
+            "token_budget": res.token_budget,
+            "truncated_by_budget": res.truncated_by_budget,
+            "memories": [
+                {
+                    "id": item.id,
+                    "category": item.category,
+                    "branch": item.branch,
+                    "summary": item.summary,
+                    "stale": item.staleness_flags,
+                    "expandable": item.has_raw_context,
+                }
+                for item in res.items
+            ],
+        }
+
+    def memory_expand(
+        self,
+        memory_id: str,
+        max_tokens: int = DEFAULT_EXPAND_MAX_TOKENS,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        ctx, store = self._context_and_store(cwd)
+        res = store.expand(
+            memory_id=memory_id,
+            project_root=ctx.root,
+            max_tokens=max_tokens,
+        )
+        if res is None:
+            return {"error": f"Memory '{memory_id}' not found in current project store."}
+        return {
+            "id": res.id,
+            "category": res.category,
+            "branch": res.branch,
+            "summary": res.summary,
+            "raw_context": res.raw_context,
+            "raw_truncated": res.raw_truncated,
+            "files": [
+                {"path": s.path, "status": s.status}
+                for s in res.file_statuses
+            ],
+            "updated_at": res.updated_at,
+        }
+
+    def compact_artifact(
+        self,
+        content: str | None = None,
+        file_path: str | None = None,
+        kind: ArtifactKindLiteral = "auto",
+        max_tokens: int = DEFAULT_COMPACT_MAX_TOKENS,
+        save_summary: bool = False,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        ctx, store = self._context_and_store(cwd)
+        rel_path: str | None = None
+        source_text = content
+
+        if source_text is None:
+            if not file_path:
+                return {"error": "Provide either 'content' or 'file_path'."}
+            resolved = resolve_project_path(file_path, ctx.root)
+            if not resolved.is_file():
+                return {"error": f"File not found: {resolved}"}
+            source_text = resolved.read_text(encoding="utf-8", errors="replace")
+            rel_path = normalize_rel_path(str(resolved), ctx.root)
+        elif file_path:
+            rel_path = normalize_rel_path(file_path, ctx.root)
+
+        res = compact_artifact_content(
+            content=source_text,
+            kind=kind,
+            file_path=rel_path or file_path,
+            max_tokens=max_tokens,
+            store=store,
+        )
+
+        payload: dict[str, Any] = {
+            "kind": res.kind,
+            "language": res.language,
+            "original_tokens": res.original_tokens,
+            "compacted_tokens": res.compacted_tokens,
+            "savings_pct": res.savings_pct,
+            "cache_hit": res.cache_hit,
+            "content": res.compacted_content,
+        }
+
+        if save_summary and res.compacted_content:
+            label = rel_path or file_path or res.kind
+            first_line = res.compacted_content.splitlines()[0][:120]
+            cp = store.checkpoint(
+                project_hash=ctx.project_hash,
+                branch=ctx.branch,
+                project_root=ctx.root,
+                category="file_summary",
+                summary=f"Compacted {label} ({res.kind}): {first_line}",
+                raw_context=res.compacted_content,
+                file_refs=[rel_path] if rel_path else None,
+            )
+            payload["saved_memory_id"] = cp.id
+
+        return payload
+
+
+def create_server(
+    config: Config | None = None,
+    embedder: EmbeddingProvider | None = None,
+) -> tuple[FastMCP, MemoryService]:
+    """Create the FastMCP instance with 4 concise, token-minimized tool definitions."""
+    service = MemoryService(config=config, embedder=embedder)
+    mcp = FastMCP("claude-token-saver-memory")
+
+    @mcp.tool()
+    def memory_checkpoint(
+        category: CategoryLiteral,
+        summary: str,
+        raw_context: str | None = None,
+        file_refs: list[str] | None = None,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """Save a concise (<100 tok) decision, bugfix, architecture note, task_state delta, or file_summary; hashes file_refs and deduplicates."""
+        return service.memory_checkpoint(
+            category=category,
+            summary=summary,
+            raw_context=raw_context,
+            file_refs=file_refs,
+            cwd=cwd,
+        )
+
+    @mcp.tool()
+    def memory_recall(
+        query: str,
+        token_budget: int = DEFAULT_RECALL_BUDGET,
+        category: CategoryLiteral | None = None,
+        branch: str | None = None,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """Search saved project memories within token_budget; returns compact summaries only and flags stale file_refs."""
+        return service.memory_recall(
+            query=query,
+            token_budget=token_budget,
+            category=category,
+            branch=branch,
+            cwd=cwd,
+        )
+
+    @mcp.tool()
+    def memory_expand(
+        memory_id: str,
+        max_tokens: int = DEFAULT_EXPAND_MAX_TOKENS,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch full raw_context and live file staleness for a single memory_id returned by memory_recall."""
+        return service.memory_expand(memory_id=memory_id, max_tokens=max_tokens, cwd=cwd)
+
+    @mcp.tool()
+    def compact_artifact(
+        content: str | None = None,
+        file_path: str | None = None,
+        kind: ArtifactKindLiteral = "auto",
+        max_tokens: int = DEFAULT_COMPACT_MAX_TOKENS,
+        save_summary: bool = False,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """Compress code (AST skeleton + SHA-256 cache), logs (dedup/fold), or git diffs to save context tokens."""
+        return service.compact_artifact(
+            content=content,
+            file_path=file_path,
+            kind=kind,
+            max_tokens=max_tokens,
+            save_summary=save_summary,
+            cwd=cwd,
+        )
+
+    return mcp, service
+
+
+def run_stdio_server(config: Config | None = None) -> None:
+    """Start the local MCP server over stdio with Windows-safe UTF-8 streams."""
+    configure_utf8_stdio()
+    logging.basicConfig(
+        level=logging.WARNING,
+        stream=sys.stderr,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    mcp, _ = create_server(config=config)
+    mcp.run(transport="stdio")

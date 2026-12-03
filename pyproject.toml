@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "claude-token-saver-memory"
+version = "0.1.0"
+description = "Cross-platform local MCP server for structured, query-on-demand Claude Code working memory and AST/log/diff compaction"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "VagueScorpio" }]
+keywords = ["mcp", "claude-code", "sqlite", "fts5", "sqlite-vec", "tree-sitter", "memory"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "mcp>=1.2.0,<2.0.0",
+    "sqlite-vec>=0.1.6",
+    "fastembed>=0.4.0",
+    "numpy>=1.26.0",
+    "tree-sitter>=0.23.0",
+    "tree-sitter-python>=0.23.0",
+]
+
+[project.scripts]
+claude-token-saver-memory = "claude_token_saver_memory.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/claude_token_saver_memory"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]

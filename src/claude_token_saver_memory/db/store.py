@@ -1,0 +1,829 @@
+"""Core SQLite working-memory store with hybrid FTS5 + vector search and deduplication."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from claude_token_saver_memory.config import (
+    DEDUP_COSINE_THRESHOLD,
+    DEFAULT_EXPAND_MAX_TOKENS,
+    DEFAULT_RECALL_BUDGET,
+    DEFAULT_SUMMARY_MAX_TOKENS,
+    MAX_RECALL_BUDGET,
+    SESSION_BOOTSTRAP_MAX_TOKENS,
+    TASK_STATE_MAX_TOKENS,
+)
+from claude_token_saver_memory.db.schema import open_connection
+from claude_token_saver_memory.embeddings.provider import (
+    EmbeddingProvider,
+    cosine_similarity,
+    pack_vector,
+    unpack_vector,
+)
+from claude_token_saver_memory.files import (
+    FileRefStatus,
+    build_file_refs,
+    check_file_refs_staleness,
+    format_staleness_flags,
+)
+from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
+
+VALID_CATEGORIES = ("decision", "bugfix", "architecture", "task_state", "file_summary")
+
+_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+_RRF_K = 60.0
+
+
+def build_fts_query(query: str) -> str:
+    """Convert arbitrary user/code query text into a safe FTS5 MATCH expression."""
+    tokens = _FTS_TOKEN_RE.findall(query)
+    if not tokens:
+        return ""
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        low = tok.lower()
+        if len(low) == 1 and low not in {"c", "r"}:
+            continue
+        if low not in seen:
+            seen.add(low)
+            deduped.append(low)
+    if not deduped:
+        deduped = [tokens[0].lower()]
+    # Quote every token so FTS5 operators (AND/OR/NOT/NEAR) never cause syntax errors.
+    return " OR ".join(f'"{t}"' for t in deduped[:24])
+
+
+@dataclass
+class CheckpointResult:
+    id: str
+    status: str  # "created" | "deduplicated"
+    category: str
+    summary: str
+    token_cost: int
+    summary_truncated: bool = False
+    similarity: float | None = None
+    file_refs: list[dict[str, str | None]] = field(default_factory=list)
+
+
+@dataclass
+class MemoryItem:
+    id: str
+    category: str
+    branch: str
+    summary: str
+    token_cost: int
+    score: float
+    staleness_flags: list[str] = field(default_factory=list)
+    has_raw_context: bool = False
+    updated_at: str = ""
+
+
+@dataclass
+class RecallResult:
+    items: list[MemoryItem]
+    tokens_used: int
+    token_budget: int
+    total_candidates: int
+    search_mode: str  # "hybrid" | "fts5" | "recent"
+    truncated_by_budget: bool = False
+
+
+@dataclass
+class ExpandResult:
+    id: str
+    category: str
+    branch: str
+    summary: str
+    raw_context: str
+    raw_truncated: bool
+    file_statuses: list[FileRefStatus]
+    access_count: int
+    created_at: str
+    updated_at: str
+
+
+@dataclass
+class BootstrapResult:
+    text: str
+    tokens_used: int
+    has_content: bool
+    stale_count: int
+
+
+@dataclass
+class CachedArtifact:
+    file_hash: str
+    file_path: str | None
+    language: str
+    compacted_content: str
+    original_tokens: int
+    compacted_tokens: int
+
+
+class MemoryStore:
+    """Manages SQLite working memory for a single project database."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        embedder: EmbeddingProvider,
+        busy_timeout_ms: int = 5000,
+        dedup_threshold: float = DEDUP_COSINE_THRESHOLD,
+    ) -> None:
+        self.db_path = db_path
+        self.embedder = embedder
+        self.busy_timeout_ms = busy_timeout_ms
+        self.dedup_threshold = dedup_threshold
+
+    @contextmanager
+    def _connect(self) -> Iterator[tuple[sqlite3.Connection, bool]]:
+        conn, vec_ready = open_connection(
+            self.db_path,
+            busy_timeout_ms=self.busy_timeout_ms,
+            embedding_dim=self.embedder.dim,
+        )
+        try:
+            yield conn, vec_ready
+        finally:
+            conn.close()
+
+    def _upsert_embedding(
+        self,
+        conn: sqlite3.Connection,
+        vec_ready: bool,
+        memory_id: str,
+        vec: np.ndarray,
+    ) -> None:
+        blob = pack_vector(vec)
+        conn.execute(
+            """
+            INSERT INTO memory_embeddings (memory_id, embedding, dim, model, updated_at)
+            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(memory_id) DO UPDATE SET
+                embedding = excluded.embedding,
+                dim = excluded.dim,
+                model = excluded.model,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (memory_id, blob, int(vec.size), self.embedder.model_name),
+        )
+        if vec_ready and int(vec.size) == self.embedder.dim:
+            try:
+                conn.execute("DELETE FROM memories_vec WHERE memory_id = ?", (memory_id,))
+                conn.execute(
+                    "INSERT INTO memories_vec (memory_id, embedding) VALUES (?, ?)",
+                    (memory_id, blob),
+                )
+            except sqlite3.Error:
+                pass
+
+    def _find_near_duplicate(
+        self,
+        conn: sqlite3.Connection,
+        project_hash: str,
+        branch: str,
+        category: str,
+        summary: str,
+        query_vec: np.ndarray | None,
+    ) -> tuple[sqlite3.Row, float] | None:
+        # Exact normalized summary duplicate check (works even without embeddings).
+        normalized_summary = " ".join(summary.split()).lower()
+        rows = conn.execute(
+            """
+            SELECT m.*, e.embedding
+            FROM memories m
+            LEFT JOIN memory_embeddings e ON e.memory_id = m.id
+            WHERE m.project_hash = ?
+              AND m.branch = ?
+              AND m.category = ?
+              AND m.is_active = 1
+            """,
+            (project_hash, branch, category),
+        ).fetchall()
+
+        best_row: sqlite3.Row | None = None
+        best_sim = -1.0
+        for row in rows:
+            if " ".join(str(row["summary"]).split()).lower() == normalized_summary:
+                return row, 1.0
+            if query_vec is not None and row["embedding"] is not None:
+                cand_vec = unpack_vector(row["embedding"])
+                sim = cosine_similarity(query_vec, cand_vec)
+                if sim > best_sim:
+                    best_sim = sim
+                    best_row = row
+
+        if best_row is not None and best_sim >= self.dedup_threshold:
+            return best_row, best_sim
+        return None
+
+    def checkpoint(
+        self,
+        *,
+        project_hash: str,
+        branch: str,
+        project_root: Path,
+        category: str,
+        summary: str,
+        raw_context: str | None = None,
+        file_refs: list[str] | None = None,
+        max_summary_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS,
+    ) -> CheckpointResult:
+        if category not in VALID_CATEGORIES:
+            raise ValueError(
+                f"Invalid category '{category}'. Expected one of: {', '.join(VALID_CATEGORIES)}"
+            )
+        clean_summary = summary.strip()
+        if not clean_summary:
+            raise ValueError("summary must be non-empty")
+
+        clean_summary, was_truncated = truncate_to_tokens(clean_summary, max_summary_tokens)
+        token_cost = estimate_tokens(clean_summary)
+        hashed_refs = build_file_refs(file_refs, project_root)
+        query_vec = self.embedder.embed(clean_summary)
+
+        with self._connect() as (conn, vec_ready):
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                dup = self._find_near_duplicate(
+                    conn, project_hash, branch, category, clean_summary, query_vec
+                )
+                if dup is not None:
+                    existing_row, sim = dup
+                    merged_refs = _merge_file_refs(existing_row["file_refs"], hashed_refs)
+                    merged_raw = existing_row["raw_context"]
+                    if raw_context and raw_context.strip():
+                        if not merged_raw:
+                            merged_raw = raw_context.strip()
+                        elif raw_context.strip() not in merged_raw:
+                            merged_raw = f"{merged_raw}\n\n---\n{raw_context.strip()}"
+                    conn.execute(
+                        """
+                        UPDATE memories
+                        SET raw_context = ?,
+                            file_refs = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (merged_raw, json.dumps(merged_refs), existing_row["id"]),
+                    )
+                    conn.execute("COMMIT")
+                    return CheckpointResult(
+                        id=str(existing_row["id"]),
+                        status="deduplicated",
+                        category=category,
+                        summary=str(existing_row["summary"]),
+                        token_cost=int(existing_row["token_cost"]),
+                        summary_truncated=was_truncated,
+                        similarity=round(sim, 4),
+                        file_refs=merged_refs,
+                    )
+
+                # For delta-only task_state, retire previous active task_state on this branch.
+                if category == "task_state":
+                    conn.execute(
+                        """
+                        UPDATE memories
+                        SET is_active = 0, updated_at = CURRENT_TIMESTAMP
+                        WHERE project_hash = ? AND branch = ?
+                          AND category = 'task_state' AND is_active = 1
+                        """,
+                        (project_hash, branch),
+                    )
+
+                memory_id = f"mem_{uuid.uuid4().hex[:12]}"
+                conn.execute(
+                    """
+                    INSERT INTO memories (
+                        id, project_hash, branch, category, summary,
+                        raw_context, file_refs, token_cost, access_count, is_active
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1)
+                    """,
+                    (
+                        memory_id,
+                        project_hash,
+                        branch,
+                        category,
+                        clean_summary,
+                        raw_context.strip() if raw_context else None,
+                        json.dumps(hashed_refs),
+                        token_cost,
+                    ),
+                )
+                if query_vec is not None:
+                    self._upsert_embedding(conn, vec_ready, memory_id, query_vec)
+                conn.execute("COMMIT")
+                return CheckpointResult(
+                    id=memory_id,
+                    status="created",
+                    category=category,
+                    summary=clean_summary,
+                    token_cost=token_cost,
+                    summary_truncated=was_truncated,
+                    similarity=None,
+                    file_refs=hashed_refs,
+                )
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def recall(
+        self,
+        *,
+        project_hash: str,
+        branch: str,
+        project_root: Path,
+        query: str,
+        token_budget: int = DEFAULT_RECALL_BUDGET,
+        category: str | None = None,
+        include_other_branches: bool = True,
+    ) -> RecallResult:
+        if category is not None and category not in VALID_CATEGORIES:
+            raise ValueError(
+                f"Invalid category '{category}'. Expected one of: {', '.join(VALID_CATEGORIES)}"
+            )
+        budget = max(50, min(int(token_budget), MAX_RECALL_BUDGET))
+        fts_expr = build_fts_query(query)
+        query_vec = self.embedder.embed(query) if query.strip() else None
+
+        with self._connect() as (conn, vec_ready):
+            where_clauses = ["m.project_hash = ?", "m.is_active = 1"]
+            params: list[Any] = [project_hash]
+            if not include_other_branches:
+                where_clauses.append("m.branch = ?")
+                params.append(branch)
+            if category:
+                where_clauses.append("m.category = ?")
+                params.append(category)
+            where_sql = " AND ".join(where_clauses)
+
+            all_rows = conn.execute(
+                f"""
+                SELECT m.*, e.embedding
+                FROM memories m
+                LEFT JOIN memory_embeddings e ON e.memory_id = m.id
+                WHERE {where_sql}
+                ORDER BY m.updated_at DESC
+                """,
+                params,
+            ).fetchall()
+
+            if not all_rows:
+                return RecallResult(
+                    items=[],
+                    tokens_used=0,
+                    token_budget=budget,
+                    total_candidates=0,
+                    search_mode="fts5" if query_vec is None else "hybrid",
+                )
+
+            row_by_id = {str(r["id"]): r for r in all_rows}
+
+            # 1) FTS5 ranking
+            fts_ranks: dict[str, int] = {}
+            if fts_expr:
+                try:
+                    fts_rows = conn.execute(
+                        f"""
+                        SELECT m.id, bm25(memories_fts) AS rank_score
+                        FROM memories_fts
+                        JOIN memories m ON m.rowid = memories_fts.rowid
+                        WHERE memories_fts MATCH ? AND {where_sql}
+                        ORDER BY rank_score ASC
+                        LIMIT 50
+                        """,
+                        [fts_expr, *params],
+                    ).fetchall()
+                    for idx, r in enumerate(fts_rows, start=1):
+                        fts_ranks[str(r["id"])] = idx
+                except sqlite3.Error:
+                    fts_ranks = {}
+
+            # 2) Vector ranking (sqlite-vec when available, else NumPy cosine over BLOBs)
+            vec_ranks: dict[str, int] = {}
+            vec_sims: dict[str, float] = {}
+            if query_vec is not None:
+                vec_scored: list[tuple[str, float]] = []
+                used_vec0 = False
+                if vec_ready and int(query_vec.size) == self.embedder.dim:
+                    try:
+                        k = min(50, len(all_rows))
+                        vec_rows = conn.execute(
+                            """
+                            SELECT memory_id, distance
+                            FROM memories_vec
+                            WHERE embedding MATCH ? AND k = ?
+                            ORDER BY distance ASC
+                            """,
+                            (pack_vector(query_vec), k),
+                        ).fetchall()
+                        for r in vec_rows:
+                            mid = str(r["memory_id"])
+                            if mid in row_by_id:
+                                # sqlite-vec L2 distance on unit vectors -> cosine sim = 1 - d^2 / 2
+                                dist = float(r["distance"])
+                                sim = max(-1.0, 1.0 - (dist * dist) / 2.0)
+                                vec_scored.append((mid, sim))
+                        used_vec0 = bool(vec_scored)
+                    except sqlite3.Error:
+                        used_vec0 = False
+
+                if not used_vec0:
+                    for mid, row in row_by_id.items():
+                        blob = row["embedding"]
+                        if blob is None:
+                            continue
+                        sim = cosine_similarity(query_vec, unpack_vector(blob))
+                        vec_scored.append((mid, sim))
+                    vec_scored.sort(key=lambda pair: pair[1], reverse=True)
+
+                for idx, (mid, sim) in enumerate(vec_scored[:50], start=1):
+                    if sim > 0.15:
+                        vec_ranks[mid] = idx
+                        vec_sims[mid] = sim
+
+            # 3) Reciprocal Rank Fusion + branch affinity
+            search_mode = "hybrid" if (fts_ranks and vec_ranks) else ("fts5" if fts_ranks else "recent")
+            candidate_ids = set(fts_ranks) | set(vec_ranks)
+            if not candidate_ids:
+                # Fallback to recent active memories so broad queries still orient Claude.
+                candidate_ids = set(list(row_by_id.keys())[:20])
+                search_mode = "recent"
+
+            scored: list[tuple[str, float]] = []
+            for idx_recency, mid in enumerate(row_by_id.keys()):
+                if mid not in candidate_ids:
+                    continue
+                score = 0.0
+                if mid in fts_ranks:
+                    score += 1.0 / (_RRF_K + fts_ranks[mid])
+                if mid in vec_ranks:
+                    score += 1.0 / (_RRF_K + vec_ranks[mid])
+                    score += max(0.0, vec_sims.get(mid, 0.0)) * 0.01
+                if not fts_ranks and not vec_ranks:
+                    score += 1.0 / (_RRF_K + idx_recency + 1)
+                if str(row_by_id[mid]["branch"]) == branch:
+                    score *= 1.25
+                scored.append((mid, score))
+
+            scored.sort(key=lambda pair: pair[1], reverse=True)
+
+            # 4) Greedy token-budget packing + live file hash staleness check
+            items: list[MemoryItem] = []
+            tokens_used = 0
+            raw_tokens_avoided = 0
+            truncated_by_budget = False
+            accessed_ids: list[str] = []
+
+            for mid, score in scored:
+                row = row_by_id[mid]
+                file_refs = _parse_file_refs(row["file_refs"])
+                statuses = check_file_refs_staleness(file_refs, project_root)
+                flags = format_staleness_flags(statuses)
+
+                entry_tokens = int(row["token_cost"]) + estimate_tokens(" ".join(flags)) + 12
+                if items and tokens_used + entry_tokens > budget:
+                    truncated_by_budget = True
+                    continue
+                if not items and entry_tokens > budget:
+                    # Always fit at least the single top result within budget.
+                    summary_text, _ = truncate_to_tokens(str(row["summary"]), max(20, budget - 16))
+                    entry_tokens = estimate_tokens(summary_text) + 12
+                else:
+                    summary_text = str(row["summary"])
+
+                items.append(
+                    MemoryItem(
+                        id=mid,
+                        category=str(row["category"]),
+                        branch=str(row["branch"]),
+                        summary=summary_text,
+                        token_cost=entry_tokens,
+                        score=round(score, 5),
+                        staleness_flags=flags,
+                        has_raw_context=bool(row["raw_context"]),
+                        updated_at=str(row["updated_at"]),
+                    )
+                )
+                tokens_used += entry_tokens
+                accessed_ids.append(mid)
+                if row["raw_context"]:
+                    raw_tokens_avoided += estimate_tokens(str(row["raw_context"]))
+
+            if accessed_ids:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    placeholders = ",".join("?" for _ in accessed_ids)
+                    conn.execute(
+                        f"UPDATE memories SET access_count = access_count + 1 WHERE id IN ({placeholders})",
+                        accessed_ids,
+                    )
+                    if raw_tokens_avoided > 0:
+                        conn.execute(
+                            """
+                            INSERT INTO token_metrics (event_type, original_tokens, returned_tokens)
+                            VALUES ('recall_progressive_disclosure', ?, ?)
+                            """,
+                            (tokens_used + raw_tokens_avoided, tokens_used),
+                        )
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+            return RecallResult(
+                items=items,
+                tokens_used=tokens_used,
+                token_budget=budget,
+                total_candidates=len(scored),
+                search_mode=search_mode,
+                truncated_by_budget=truncated_by_budget,
+            )
+
+    def expand(
+        self,
+        *,
+        memory_id: str,
+        project_root: Path,
+        max_tokens: int = DEFAULT_EXPAND_MAX_TOKENS,
+    ) -> ExpandResult | None:
+        with self._connect() as (conn, _):
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            if row is None:
+                return None
+
+            raw_full = str(row["raw_context"] or "")
+            raw_text, raw_truncated = truncate_to_tokens(raw_full, max(50, int(max_tokens)))
+            file_refs = _parse_file_refs(row["file_refs"])
+            statuses = check_file_refs_staleness(file_refs, project_root)
+
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "UPDATE memories SET access_count = access_count + 1 WHERE id = ?",
+                    (memory_id,),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+            return ExpandResult(
+                id=str(row["id"]),
+                category=str(row["category"]),
+                branch=str(row["branch"]),
+                summary=str(row["summary"]),
+                raw_context=raw_text,
+                raw_truncated=raw_truncated,
+                file_statuses=statuses,
+                access_count=int(row["access_count"]) + 1,
+                created_at=str(row["created_at"]),
+                updated_at=str(row["updated_at"]),
+            )
+
+    def get_bootstrap_context(
+        self,
+        *,
+        project_hash: str,
+        branch: str,
+        project_root: Path,
+        max_tokens: int = SESSION_BOOTSTRAP_MAX_TOKENS,
+    ) -> BootstrapResult:
+        """Build compact <session-bootstrap> (<300 tokens) for SessionStart hook."""
+        with self._connect() as (conn, _):
+            task_row = conn.execute(
+                """
+                SELECT * FROM memories
+                WHERE project_hash = ? AND branch = ?
+                  AND category = 'task_state' AND is_active = 1
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (project_hash, branch),
+            ).fetchone()
+
+            recent_rows = conn.execute(
+                """
+                SELECT * FROM memories
+                WHERE project_hash = ? AND is_active = 1
+                  AND category IN ('architecture', 'decision', 'bugfix')
+                ORDER BY CASE WHEN branch = ? THEN 0 ELSE 1 END, updated_at DESC
+                LIMIT 6
+                """,
+                (project_hash, branch),
+            ).fetchall()
+
+        if task_row is None and not recent_rows:
+            return BootstrapResult(text="", tokens_used=0, has_content=False, stale_count=0)
+
+        lines: list[str] = [f"<session-bootstrap branch=\"{branch}\">"]
+        stale_warnings: list[str] = []
+
+        if task_row is not None:
+            task_summary, _ = truncate_to_tokens(str(task_row["summary"]), TASK_STATE_MAX_TOKENS)
+            lines.append(f"Active Task ({task_row['id']}): {task_summary}")
+            statuses = check_file_refs_staleness(_parse_file_refs(task_row["file_refs"]), project_root)
+            stale_warnings.extend(format_staleness_flags(statuses))
+
+        header_budget = estimate_tokens("\n".join(lines)) + 16
+        remaining = max(0, max_tokens - header_budget)
+
+        decision_lines: list[str] = []
+        for row in recent_rows:
+            statuses = check_file_refs_staleness(_parse_file_refs(row["file_refs"]), project_root)
+            flags = format_staleness_flags(statuses)
+            stale_warnings.extend(flags)
+            tag = f" {' '.join(flags)}" if flags else ""
+            entry = f"- [{row['category']}|{row['id']}] {row['summary']}{tag}"
+            cost = estimate_tokens(entry)
+            if cost <= remaining:
+                decision_lines.append(entry)
+                remaining -= cost
+
+        if decision_lines:
+            lines.append("Recent Memory:")
+            lines.extend(decision_lines)
+
+        unique_stale = list(dict.fromkeys(stale_warnings))
+        if unique_stale and remaining > 12:
+            warn_line = f"Stale Warnings: {' '.join(unique_stale[:4])}"
+            if estimate_tokens(warn_line) <= remaining:
+                lines.append(warn_line)
+
+        lines.append("</session-bootstrap>")
+        block = "\n".join(lines)
+        block, _ = truncate_to_tokens(block, max_tokens, suffix="\n</session-bootstrap>")
+        return BootstrapResult(
+            text=block,
+            tokens_used=estimate_tokens(block),
+            has_content=True,
+            stale_count=len(unique_stale),
+        )
+
+    def get_cached_artifact(self, file_hash: str) -> CachedArtifact | None:
+        with self._connect() as (conn, _):
+            row = conn.execute(
+                "SELECT * FROM artifact_cache WHERE file_hash = ?",
+                (file_hash,),
+            ).fetchone()
+            if row is None:
+                return None
+            return CachedArtifact(
+                file_hash=str(row["file_hash"]),
+                file_path=row["file_path"],
+                language=str(row["language"]),
+                compacted_content=str(row["compacted_content"]),
+                original_tokens=int(row["original_tokens"]),
+                compacted_tokens=int(row["compacted_tokens"]),
+            )
+
+    def put_cached_artifact(
+        self,
+        *,
+        file_hash: str,
+        file_path: str | None,
+        language: str,
+        compacted_content: str,
+        original_tokens: int,
+        compacted_tokens: int,
+    ) -> None:
+        with self._connect() as (conn, _):
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO artifact_cache (
+                        file_hash, file_path, language, compacted_content,
+                        original_tokens, compacted_tokens
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(file_hash) DO UPDATE SET
+                        file_path = excluded.file_path,
+                        compacted_content = excluded.compacted_content,
+                        original_tokens = excluded.original_tokens,
+                        compacted_tokens = excluded.compacted_tokens,
+                        created_at = CURRENT_TIMESTAMP
+                    """,
+                    (
+                        file_hash,
+                        file_path,
+                        language,
+                        compacted_content,
+                        original_tokens,
+                        compacted_tokens,
+                    ),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def record_metric(self, event_type: str, original_tokens: int, returned_tokens: int) -> None:
+        with self._connect() as (conn, _):
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO token_metrics (event_type, original_tokens, returned_tokens)
+                    VALUES (?, ?, ?)
+                    """,
+                    (event_type, int(original_tokens), int(returned_tokens)),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def get_stats(self, project_hash: str | None = None) -> dict[str, Any]:
+        with self._connect() as (conn, vec_ready):
+            if project_hash:
+                mem_count = conn.execute(
+                    "SELECT COUNT(*) FROM memories WHERE project_hash = ? AND is_active = 1",
+                    (project_hash,),
+                ).fetchone()[0]
+                by_cat = conn.execute(
+                    """
+                    SELECT category, COUNT(*) AS cnt
+                    FROM memories
+                    WHERE project_hash = ? AND is_active = 1
+                    GROUP BY category
+                    """,
+                    (project_hash,),
+                ).fetchall()
+            else:
+                mem_count = conn.execute(
+                    "SELECT COUNT(*) FROM memories WHERE is_active = 1"
+                ).fetchone()[0]
+                by_cat = conn.execute(
+                    """
+                    SELECT category, COUNT(*) AS cnt
+                    FROM memories
+                    WHERE is_active = 1
+                    GROUP BY category
+                    """
+                ).fetchall()
+
+            emb_count = conn.execute("SELECT COUNT(*) FROM memory_embeddings").fetchone()[0]
+            cache_count = conn.execute("SELECT COUNT(*) FROM artifact_cache").fetchone()[0]
+            metric_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS events,
+                    COALESCE(SUM(original_tokens), 0) AS orig,
+                    COALESCE(SUM(returned_tokens), 0) AS ret
+                FROM token_metrics
+                """
+            ).fetchone()
+
+            orig = int(metric_row["orig"])
+            ret = int(metric_row["ret"])
+            return {
+                "db_path": str(self.db_path),
+                "sqlite_vec_enabled": vec_ready,
+                "active_memories": int(mem_count),
+                "by_category": {str(r["category"]): int(r["cnt"]) for r in by_cat},
+                "embeddings_stored": int(emb_count),
+                "cached_artifacts": int(cache_count),
+                "metric_events": int(metric_row["events"]),
+                "estimated_tokens_saved": max(0, orig - ret),
+            }
+
+
+def _parse_file_refs(raw: Any) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return raw
+    try:
+        parsed = json.loads(str(raw))
+        return parsed if isinstance(parsed, list) else []
+    except json.JSONDecodeError:
+        return []
+
+
+def _merge_file_refs(
+    existing_raw: Any,
+    new_refs: list[dict[str, str | None]],
+) -> list[dict[str, str | None]]:
+    merged: dict[str, str | None] = {}
+    for ref in _parse_file_refs(existing_raw):
+        p = str(ref.get("path", "")).strip()
+        if p:
+            merged[p] = ref.get("sha256")
+    for ref in new_refs:
+        p = str(ref.get("path", "")).strip()
+        if p:
+            merged[p] = ref.get("sha256")
+    return [{"path": p, "sha256": sha} for p, sha in merged.items()]

@@ -1,0 +1,151 @@
+"""Cross-platform SQLite schema (FTS5 + optional sqlite-vec + WAL mode)."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from pathlib import Path
+
+from claude_token_saver_memory.config import EMBEDDING_DIM
+
+logger = logging.getLogger(__name__)
+
+CORE_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS memories (
+    id TEXT PRIMARY KEY,
+    project_hash TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    category TEXT NOT NULL CHECK(
+        category IN ('decision', 'bugfix', 'architecture', 'task_state', 'file_summary')
+    ),
+    summary TEXT NOT NULL,
+    raw_context TEXT,
+    file_refs JSON,
+    token_cost INTEGER NOT NULL,
+    access_count INTEGER DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_memories_project_branch
+    ON memories(project_hash, branch, is_active, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_memories_category
+    ON memories(project_hash, category, is_active);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    id UNINDEXED,
+    summary,
+    raw_context,
+    content='memories',
+    content_rowid='rowid'
+);
+
+CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+    INSERT INTO memories_fts(rowid, id, summary, raw_context)
+    VALUES (new.rowid, new.id, new.summary, COALESCE(new.raw_context, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, id, summary, raw_context)
+    VALUES ('delete', old.rowid, old.id, old.summary, COALESCE(old.raw_context, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, id, summary, raw_context)
+    VALUES ('delete', old.rowid, old.id, old.summary, COALESCE(old.raw_context, ''));
+    INSERT INTO memories_fts(rowid, id, summary, raw_context)
+    VALUES (new.rowid, new.id, new.summary, COALESCE(new.raw_context, ''));
+END;
+
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+    embedding BLOB NOT NULL,
+    dim INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS artifact_cache (
+    file_hash TEXT PRIMARY KEY,
+    file_path TEXT,
+    language TEXT NOT NULL,
+    compacted_content TEXT NOT NULL,
+    original_tokens INTEGER NOT NULL,
+    compacted_tokens INTEGER NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS token_metrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    original_tokens INTEGER NOT NULL,
+    returned_tokens INTEGER NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+
+def try_load_sqlite_vec(conn: sqlite3.Connection) -> bool:
+    """Attempt to load sqlite-vec extension cleanly; return False if unavailable."""
+    if not hasattr(conn, "enable_load_extension"):
+        return False
+    try:
+        import sqlite_vec
+
+        conn.enable_load_extension(True)
+        try:
+            sqlite_vec.load(conn)
+        finally:
+            conn.enable_load_extension(False)
+        return True
+    except Exception as exc:
+        logger.debug("sqlite-vec extension unavailable (%s); using numpy fallback.", exc)
+        return False
+
+
+def ensure_schema(
+    conn: sqlite3.Connection,
+    vec_enabled: bool,
+    embedding_dim: int = EMBEDDING_DIM,
+) -> bool:
+    """Create tables, FTS5 triggers, and optional vec0 virtual table."""
+    conn.executescript(CORE_SCHEMA_SQL)
+    if vec_enabled:
+        try:
+            conn.execute(
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec USING vec0("
+                f"memory_id TEXT PRIMARY KEY, "
+                f"embedding float[{int(embedding_dim)}]"
+                f")"
+            )
+            conn.commit()
+            return True
+        except sqlite3.Error as exc:
+            logger.debug("Could not initialize memories_vec (%s); using numpy fallback.", exc)
+            return False
+    return False
+
+
+def open_connection(
+    db_path: Path,
+    busy_timeout_ms: int = 5000,
+    embedding_dim: int = EMBEDDING_DIM,
+) -> tuple[sqlite3.Connection, bool]:
+    """Open a WAL-mode SQLite connection configured for cross-platform safety."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(
+        str(db_path),
+        timeout=busy_timeout_ms / 1000.0,
+        isolation_level=None,  # explicit transactions for short locks on Windows
+    )
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)};")
+    conn.execute("PRAGMA foreign_keys=ON;")
+
+    vec_loaded = try_load_sqlite_vec(conn)
+    vec_ready = ensure_schema(conn, vec_loaded, embedding_dim=embedding_dim)
+    return conn, vec_ready
