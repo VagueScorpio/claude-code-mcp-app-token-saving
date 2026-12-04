@@ -71,37 +71,30 @@ def compact_artifact_content(
 
     original_tokens = estimate_tokens(content)
     lang: str | None = None
+    cache_hit = False
+    metric_event = f"compact_artifact_{resolved_kind}"
 
     if resolved_kind == "code":
         content_hash = compute_bytes_sha256(content.encode("utf-8", errors="replace"))
         language = detect_code_language(file_path, content)
-        if store is not None:
-            cached = store.get_cached_artifact(f"{language}:{content_hash}")
-            if cached is not None and cached.language == language:
-                text, _ = truncate_to_tokens(cached.compacted_content, max_tokens)
-                comp_tokens = estimate_tokens(text)
-                store.record_metric("compact_artifact_cache_hit", original_tokens, comp_tokens)
-                return CompactResult(
-                    kind="code",
-                    language=cached.language,
-                    compacted_content=text,
+        cached = store.get_cached_artifact(f"{language}:{content_hash}") if store else None
+        if cached is not None and cached.language == language:
+            compacted, _ = truncate_to_tokens(cached.compacted_content, max_tokens)
+            lang = cached.language
+            cache_hit = True
+            metric_event = "compact_artifact_cache_hit"
+        else:
+            full_skeleton, lang = skeletonize_code(content, file_path=file_path, language=language)
+            if store is not None:
+                store.put_cached_artifact(
+                    file_hash=f"{lang}:{content_hash}",
+                    file_path=file_path,
+                    language=lang,
+                    compacted_content=full_skeleton,
                     original_tokens=original_tokens,
-                    compacted_tokens=comp_tokens,
-                    savings_pct=_savings_pct(original_tokens, comp_tokens),
-                    cache_hit=True,
+                    compacted_tokens=estimate_tokens(full_skeleton),
                 )
-
-        full_skeleton, lang = skeletonize_code(content, file_path=file_path, language=language)
-        if store is not None:
-            store.put_cached_artifact(
-                file_hash=f"{lang}:{content_hash}",
-                file_path=file_path,
-                language=lang,
-                compacted_content=full_skeleton,
-                original_tokens=original_tokens,
-                compacted_tokens=estimate_tokens(full_skeleton),
-            )
-        compacted, _ = truncate_to_tokens(full_skeleton, max_tokens)
+            compacted, _ = truncate_to_tokens(full_skeleton, max_tokens)
     elif resolved_kind == "log":
         compacted = fold_log_output(content, max_tokens=max_tokens)
     else:
@@ -109,7 +102,7 @@ def compact_artifact_content(
 
     comp_tokens = estimate_tokens(compacted)
     if store is not None:
-        store.record_metric(f"compact_artifact_{resolved_kind}", original_tokens, comp_tokens)
+        store.record_metric(metric_event, original_tokens, comp_tokens)
     return CompactResult(
         kind=resolved_kind,
         language=lang,
@@ -117,7 +110,7 @@ def compact_artifact_content(
         original_tokens=original_tokens,
         compacted_tokens=comp_tokens,
         savings_pct=_savings_pct(original_tokens, comp_tokens),
-        cache_hit=False,
+        cache_hit=cache_hit,
     )
 
 
