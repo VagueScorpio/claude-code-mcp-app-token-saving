@@ -229,69 +229,25 @@ def create_server(
     """Create the FastMCP instance with 4 concise, token-minimized tool definitions."""
     service = MemoryService(config=config, embedder=embedder)
     mcp = FastMCP("claude-token-saver-memory")
-
-    @mcp.tool()
-    def memory_checkpoint(
-        category: CategoryLiteral,
-        summary: str,
-        raw_context: str | None = None,
-        file_refs: list[str] | None = None,
-        cwd: str | None = None,
-    ) -> dict[str, Any]:
-        """Save a concise (<=100 tok) decision, bugfix, architecture note, task_state delta, or file_summary; hashes file_refs and deduplicates."""
-        return service.memory_checkpoint(
-            category=category,
-            summary=summary,
-            raw_context=raw_context,
-            file_refs=file_refs,
-            cwd=cwd,
-        )
-
-    @mcp.tool()
-    def memory_recall(
-        query: str,
-        token_budget: int = DEFAULT_RECALL_BUDGET,
-        category: CategoryLiteral | None = None,
-        branch: str | None = None,
-        cwd: str | None = None,
-    ) -> dict[str, Any]:
-        """Search saved project memories within token_budget; returns compact summaries only and flags stale file_refs."""
-        return service.memory_recall(
-            query=query,
-            token_budget=token_budget,
-            category=category,
-            branch=branch,
-            cwd=cwd,
-        )
-
-    @mcp.tool()
-    def memory_expand(
-        memory_id: str,
-        max_tokens: int = DEFAULT_EXPAND_MAX_TOKENS,
-        cwd: str | None = None,
-    ) -> dict[str, Any]:
-        """Fetch full raw_context and live file staleness for a single memory_id returned by memory_recall."""
-        return service.memory_expand(memory_id=memory_id, max_tokens=max_tokens, cwd=cwd)
-
-    @mcp.tool()
-    def compact_artifact(
-        content: str | None = None,
-        file_path: str | None = None,
-        kind: ArtifactKindLiteral = "auto",
-        max_tokens: int = DEFAULT_COMPACT_MAX_TOKENS,
-        save_summary: bool = False,
-        cwd: str | None = None,
-    ) -> dict[str, Any]:
-        """Compress code (AST skeleton + SHA-256 cache), logs (dedup/fold), or git diffs to save context tokens."""
-        return service.compact_artifact(
-            content=content,
-            file_path=file_path,
-            kind=kind,
-            max_tokens=max_tokens,
-            save_summary=save_summary,
-            cwd=cwd,
-        )
-
+    for fn, desc in (
+        (
+            service.memory_checkpoint,
+            "Save a concise (<=100 tok) decision, bugfix, architecture note, task_state delta, or file_summary; hashes file_refs and deduplicates.",
+        ),
+        (
+            service.memory_recall,
+            "Search saved project memories within token_budget; returns compact summaries only and flags stale file_refs.",
+        ),
+        (
+            service.memory_expand,
+            "Fetch full raw_context and live file staleness for a single memory_id returned by memory_recall.",
+        ),
+        (
+            service.compact_artifact,
+            "Compress code (AST skeleton + SHA-256 cache), logs (dedup/fold), or git diffs to save context tokens.",
+        ),
+    ):
+        mcp.tool(description=desc)(fn)
     return mcp, service
 
 
