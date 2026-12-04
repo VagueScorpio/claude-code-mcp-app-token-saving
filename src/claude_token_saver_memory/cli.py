@@ -33,7 +33,7 @@ def _print_json(data: dict[str, Any]) -> int:
 def _cmd_status(cwd: str | None) -> int:
     cfg = Config.from_env()
     ctx = detect_project_context(cwd)
-    db_path = cfg.memory_dir / f"{ctx.project_hash}.db"
+    db_path = cfg.db_path_for(ctx.project_hash, create_dir=False)
     base: dict[str, Any] = {
         "project_root": str(ctx.root),
         "project_hash": ctx.project_hash,

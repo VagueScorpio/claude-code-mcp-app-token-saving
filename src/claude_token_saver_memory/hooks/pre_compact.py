@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from claude_token_saver_memory.config import Config, configure_utf8_stdio
+from claude_token_saver_memory.config import Config, read_hook_stdin_json
 from claude_token_saver_memory.db.store import MemoryStore
 from claude_token_saver_memory.embeddings.provider import NullEmbeddingProvider
 from claude_token_saver_memory.files import normalize_rel_path
@@ -222,15 +222,7 @@ def handle_pre_compact(
 
 def run_pre_compact_cli(config: Config | None = None) -> int:
     """Read Claude Code PreCompact hook JSON from stdin and flush state to SQLite."""
-    configure_utf8_stdio()
-    raw = sys.stdin.read().strip() if not sys.stdin.isatty() else ""
-    try:
-        payload = json.loads(raw) if raw else {}
-        if not isinstance(payload, dict):
-            payload = {}
-    except json.JSONDecodeError:
-        payload = {}
-
+    payload = read_hook_stdin_json()
     try:
         res = handle_pre_compact(payload, config=config)
         sys.stderr.write(

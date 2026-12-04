@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 DEFAULT_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 EMBEDDING_DIM = 384
@@ -51,8 +53,9 @@ class Config:
             disable_embeddings=disable_embeddings,
         )
 
-    def db_path_for(self, project_hash: str) -> Path:
-        self.memory_dir.mkdir(parents=True, exist_ok=True)
+    def db_path_for(self, project_hash: str, *, create_dir: bool = True) -> Path:
+        if create_dir:
+            self.memory_dir.mkdir(parents=True, exist_ok=True)
         return self.memory_dir / f"{project_hash}.db"
 
 
@@ -65,3 +68,16 @@ def configure_utf8_stdio() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except (OSError, ValueError):
                 pass
+
+
+def read_hook_stdin_json() -> dict[str, Any]:
+    """Configure UTF-8 stdio and parse an optional JSON object from non-TTY stdin."""
+    configure_utf8_stdio()
+    raw = sys.stdin.read().strip() if not sys.stdin.isatty() else ""
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}

@@ -9,7 +9,7 @@ from typing import Any
 from claude_token_saver_memory.config import (
     SESSION_BOOTSTRAP_MAX_TOKENS,
     Config,
-    configure_utf8_stdio,
+    read_hook_stdin_json,
 )
 from claude_token_saver_memory.db.store import MemoryStore
 from claude_token_saver_memory.embeddings.provider import NullEmbeddingProvider
@@ -25,7 +25,7 @@ def handle_session_start(
     cfg = config or Config.from_env()
     cwd = payload.get("cwd") or None
     ctx = detect_project_context(cwd)
-    db_path = cfg.memory_dir / f"{ctx.project_hash}.db"
+    db_path = cfg.db_path_for(ctx.project_hash, create_dir=False)
     if not db_path.exists():
         return {}
 
@@ -54,15 +54,7 @@ def handle_session_start(
 
 def run_session_start_cli(config: Config | None = None) -> int:
     """Read Claude Code hook JSON from stdin and write SessionStart output to stdout."""
-    configure_utf8_stdio()
-    raw = sys.stdin.read().strip() if not sys.stdin.isatty() else ""
-    try:
-        payload = json.loads(raw) if raw else {}
-        if not isinstance(payload, dict):
-            payload = {}
-    except json.JSONDecodeError:
-        payload = {}
-
+    payload = read_hook_stdin_json()
     try:
         output = handle_session_start(payload, config=config)
         if output:
