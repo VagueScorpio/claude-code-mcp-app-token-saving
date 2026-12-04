@@ -118,12 +118,8 @@ class BootstrapResult:
 
 @dataclass
 class CachedArtifact:
-    file_hash: str
-    file_path: str | None
     language: str
     compacted_content: str
-    original_tokens: int
-    compacted_tokens: int
 
 
 class MemoryStore:
@@ -749,18 +745,14 @@ class MemoryStore:
     def get_cached_artifact(self, file_hash: str) -> CachedArtifact | None:
         with self._connect() as (conn, _):
             row = conn.execute(
-                "SELECT * FROM artifact_cache WHERE file_hash = ?",
+                "SELECT language, compacted_content FROM artifact_cache WHERE file_hash = ?",
                 (file_hash,),
             ).fetchone()
             if row is None:
                 return None
             return CachedArtifact(
-                file_hash=str(row["file_hash"]),
-                file_path=row["file_path"],
                 language=str(row["language"]),
                 compacted_content=str(row["compacted_content"]),
-                original_tokens=int(row["original_tokens"]),
-                compacted_tokens=int(row["compacted_tokens"]),
             )
 
     def put_cached_artifact(
