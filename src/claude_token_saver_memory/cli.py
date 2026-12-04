@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import platform
 import shutil
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from claude_token_saver_memory import __version__
+from claude_token_saver_memory.compaction.ast_python import skeletonize_python
 from claude_token_saver_memory.config import Config, configure_utf8_stdio
 from claude_token_saver_memory.db.schema import try_load_sqlite_vec
 from claude_token_saver_memory.db.store import MemoryStore
@@ -23,37 +25,28 @@ from claude_token_saver_memory.project import detect_project_context
 from claude_token_saver_memory.server import run_stdio_server
 
 
+def _print_json(data: dict[str, Any]) -> int:
+    print(json.dumps(data, indent=2))
+    return 0
+
+
 def _cmd_status(cwd: str | None) -> int:
     cfg = Config.from_env()
     ctx = detect_project_context(cwd)
     db_path = cfg.memory_dir / f"{ctx.project_hash}.db"
-    if not db_path.exists():
-        print(
-            json.dumps(
-                {
-                    "project_root": str(ctx.root),
-                    "project_hash": ctx.project_hash,
-                    "branch": ctx.branch,
-                    "db_exists": False,
-                    "db_path": str(db_path),
-                },
-                indent=2,
-            )
-        )
-        return 0
-
-    store = MemoryStore(db_path=db_path, embedder=NullEmbeddingProvider())
-    stats = store.get_stats(project_hash=ctx.project_hash)
-    stats.update(
-        {
-            "project_root": str(ctx.root),
-            "project_hash": ctx.project_hash,
-            "branch": ctx.branch,
-            "db_exists": True,
-        }
+    base: dict[str, Any] = {
+        "project_root": str(ctx.root),
+        "project_hash": ctx.project_hash,
+        "branch": ctx.branch,
+        "db_exists": db_path.exists(),
+        "db_path": str(db_path),
+    }
+    if not base["db_exists"]:
+        return _print_json(base)
+    stats = MemoryStore(db_path=db_path, embedder=NullEmbeddingProvider()).get_stats(
+        project_hash=ctx.project_hash
     )
-    print(json.dumps(stats, indent=2))
-    return 0
+    return _print_json({**stats, **base})
 
 
 def _cmd_doctor(warmup: bool) -> int:
@@ -68,27 +61,20 @@ def _cmd_doctor(warmup: bool) -> int:
         "claude_cli_available": shutil.which("claude") is not None,
     }
 
-    # Check SQLite FTS5 & sqlite-vec
-    conn = sqlite3.connect(":memory:")
-    try:
-        conn.execute("CREATE VIRTUAL TABLE _fts_check USING fts5(x)")
-        report["sqlite_fts5"] = True
-    except sqlite3.Error as exc:
-        report["sqlite_fts5"] = f"error: {exc}"
-    report["sqlite_vec"] = try_load_sqlite_vec(conn)
-    conn.close()
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        try:
+            conn.execute("CREATE VIRTUAL TABLE _fts_check USING fts5(x)")
+            report["sqlite_fts5"] = True
+        except sqlite3.Error as exc:
+            report["sqlite_fts5"] = f"error: {exc}"
+        report["sqlite_vec"] = try_load_sqlite_vec(conn)
 
-    # Check tree-sitter-python
     try:
-        import tree_sitter_python as tspython
-        from tree_sitter import Language, Parser
-
-        Parser(Language(tspython.language())).parse(b"def ok(): pass\n")
+        skeletonize_python("def ok(): pass\n")
         report["tree_sitter_python"] = True
     except Exception as exc:
         report["tree_sitter_python"] = f"error: {exc}"
 
-    # Check fastembed import (and optional warmup)
     try:
         import fastembed  # noqa: F401
 
@@ -100,8 +86,7 @@ def _cmd_doctor(warmup: bool) -> int:
     except Exception as exc:
         report["fastembed_installed"] = f"error: {exc}"
 
-    print(json.dumps(report, indent=2))
-    return 0
+    return _print_json(report)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -153,20 +138,15 @@ def main(argv: list[str] | None = None) -> int:
             return run_pre_compact_cli()
     if args.command == "install":
         if args.uninstall:
-            print(json.dumps(uninstall_hooks(settings_path=args.settings_path), indent=2))
-        else:
-            print(
-                json.dumps(
-                    install_hooks(
-                        settings_path=args.settings_path,
-                        update_claude_md=args.claude_md,
-                        claude_md_path=args.claude_md_path,
-                        register_mcp=args.register_mcp,
-                    ),
-                    indent=2,
-                )
+            return _print_json(uninstall_hooks(settings_path=args.settings_path))
+        return _print_json(
+            install_hooks(
+                settings_path=args.settings_path,
+                update_claude_md=args.claude_md,
+                claude_md_path=args.claude_md_path,
+                register_mcp=args.register_mcp,
             )
-        return 0
+        )
     if args.command == "status":
         return _cmd_status(args.cwd)
     if args.command == "doctor":
