@@ -44,6 +44,9 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/claude_token_saver_memory"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/uv.lock", "/.github", "/.gitignore"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
