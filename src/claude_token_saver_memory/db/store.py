@@ -122,6 +122,17 @@ class CachedArtifact:
     compacted_content: str
 
 
+@contextmanager
+def _write_tx(conn: sqlite3.Connection) -> Iterator[None]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
 class MemoryStore:
     """Manages SQLite working memory for a single project database."""
 
@@ -138,14 +149,18 @@ class MemoryStore:
         self.dedup_threshold = dedup_threshold
 
     @contextmanager
-    def _connect(self) -> Iterator[tuple[sqlite3.Connection, bool]]:
+    def _connect(self, *, write: bool = False) -> Iterator[tuple[sqlite3.Connection, bool]]:
         conn, vec_ready = open_connection(
             self.db_path,
             busy_timeout_ms=self.busy_timeout_ms,
             embedding_dim=self.embedder.dim,
         )
         try:
-            yield conn, vec_ready
+            if write:
+                with _write_tx(conn):
+                    yield conn, vec_ready
+            else:
+                yield conn, vec_ready
         finally:
             conn.close()
 
@@ -249,119 +264,112 @@ class MemoryStore:
         hashed_refs = build_file_refs(file_refs, project_root)
         query_vec = self.embedder.embed(clean_summary)
 
-        with self._connect() as (conn, vec_ready):
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                dup = self._find_near_duplicate(
-                    conn, project_hash, branch, category, clean_summary, query_vec
-                )
-                if dup is not None:
-                    existing_row, sim = dup
-                    merged_refs = _merge_file_refs(existing_row["file_refs"], hashed_refs)
-                    merged_raw = existing_row["raw_context"]
-                    if raw_context and raw_context.strip():
-                        if not merged_raw:
-                            merged_raw = raw_context.strip()
-                        elif raw_context.strip() not in merged_raw:
-                            merged_raw = f"{merged_raw}\n\n---\n{raw_context.strip()}"
-                    conn.execute(
-                        """
-                        UPDATE memories
-                        SET raw_context = ?,
-                            file_refs = ?,
-                            updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
-                        """,
-                        (merged_raw, json.dumps(merged_refs), existing_row["id"]),
-                    )
-                    if query_vec is not None and (
-                        existing_row["embedding"] is None
-                        or existing_row["emb_model"] != self.embedder.model_name
-                        or int(existing_row["emb_dim"] or 0) != int(query_vec.size)
-                    ):
-                        self._upsert_embedding(conn, vec_ready, str(existing_row["id"]), query_vec)
-                    conn.execute("COMMIT")
-                    return CheckpointResult(
-                        id=str(existing_row["id"]),
-                        status="deduplicated",
-                        category=category,
-                        summary=str(existing_row["summary"]),
-                        token_cost=int(existing_row["token_cost"]),
-                        summary_truncated=was_truncated,
-                        similarity=round(sim, 4),
-                        file_refs=merged_refs,
-                    )
-
-                # For delta-only task_state, retire previous active task_state on this branch.
-                if category == "task_state":
-                    retired_rows = conn.execute(
-                        """
-                        SELECT id FROM memories
-                        WHERE project_hash = ? AND branch = ?
-                          AND category = 'task_state' AND is_active = 1
-                        """,
-                        (project_hash, branch),
-                    ).fetchall()
-                    if retired_rows:
-                        retired_ids = [str(r["id"]) for r in retired_rows]
-                        placeholders = ",".join("?" for _ in retired_ids)
-                        conn.execute(
-                            f"""
-                            UPDATE memories
-                            SET is_active = 0, updated_at = CURRENT_TIMESTAMP
-                            WHERE id IN ({placeholders})
-                            """,
-                            retired_ids,
-                        )
-                        conn.execute(
-                            f"DELETE FROM memory_embeddings WHERE memory_id IN ({placeholders})",
-                            retired_ids,
-                        )
-                        if vec_ready:
-                            try:
-                                conn.execute(
-                                    f"DELETE FROM memories_vec WHERE memory_id IN ({placeholders})",
-                                    retired_ids,
-                                )
-                            except sqlite3.Error:
-                                pass
-
-                memory_id = f"mem_{uuid.uuid4().hex[:12]}"
+        with self._connect(write=True) as (conn, vec_ready):
+            dup = self._find_near_duplicate(
+                conn, project_hash, branch, category, clean_summary, query_vec
+            )
+            if dup is not None:
+                existing_row, sim = dup
+                merged_refs = _merge_file_refs(existing_row["file_refs"], hashed_refs)
+                merged_raw = existing_row["raw_context"]
+                if raw_context and raw_context.strip():
+                    if not merged_raw:
+                        merged_raw = raw_context.strip()
+                    elif raw_context.strip() not in merged_raw:
+                        merged_raw = f"{merged_raw}\n\n---\n{raw_context.strip()}"
                 conn.execute(
                     """
-                    INSERT INTO memories (
-                        id, project_hash, branch, category, summary,
-                        raw_context, file_refs, token_cost, access_count, is_active
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1)
+                    UPDATE memories
+                    SET raw_context = ?,
+                        file_refs = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
                     """,
-                    (
-                        memory_id,
-                        project_hash,
-                        branch,
-                        category,
-                        clean_summary,
-                        raw_context.strip() if raw_context else None,
-                        json.dumps(hashed_refs),
-                        token_cost,
-                    ),
+                    (merged_raw, json.dumps(merged_refs), existing_row["id"]),
                 )
-                if query_vec is not None:
-                    self._upsert_embedding(conn, vec_ready, memory_id, query_vec)
-                conn.execute("COMMIT")
+                if query_vec is not None and (
+                    existing_row["embedding"] is None
+                    or existing_row["emb_model"] != self.embedder.model_name
+                    or int(existing_row["emb_dim"] or 0) != int(query_vec.size)
+                ):
+                    self._upsert_embedding(conn, vec_ready, str(existing_row["id"]), query_vec)
                 return CheckpointResult(
-                    id=memory_id,
-                    status="created",
+                    id=str(existing_row["id"]),
+                    status="deduplicated",
                     category=category,
-                    summary=clean_summary,
-                    token_cost=token_cost,
+                    summary=str(existing_row["summary"]),
+                    token_cost=int(existing_row["token_cost"]),
                     summary_truncated=was_truncated,
-                    similarity=None,
-                    file_refs=hashed_refs,
+                    similarity=round(sim, 4),
+                    file_refs=merged_refs,
                 )
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+
+            # For delta-only task_state, retire previous active task_state on this branch.
+            if category == "task_state":
+                retired_rows = conn.execute(
+                    """
+                    SELECT id FROM memories
+                    WHERE project_hash = ? AND branch = ?
+                      AND category = 'task_state' AND is_active = 1
+                    """,
+                    (project_hash, branch),
+                ).fetchall()
+                if retired_rows:
+                    retired_ids = [str(r["id"]) for r in retired_rows]
+                    placeholders = ",".join("?" for _ in retired_ids)
+                    conn.execute(
+                        f"""
+                        UPDATE memories
+                        SET is_active = 0, updated_at = CURRENT_TIMESTAMP
+                        WHERE id IN ({placeholders})
+                        """,
+                        retired_ids,
+                    )
+                    conn.execute(
+                        f"DELETE FROM memory_embeddings WHERE memory_id IN ({placeholders})",
+                        retired_ids,
+                    )
+                    if vec_ready:
+                        try:
+                            conn.execute(
+                                f"DELETE FROM memories_vec WHERE memory_id IN ({placeholders})",
+                                retired_ids,
+                            )
+                        except sqlite3.Error:
+                            pass
+
+            memory_id = f"mem_{uuid.uuid4().hex[:12]}"
+            conn.execute(
+                """
+                INSERT INTO memories (
+                    id, project_hash, branch, category, summary,
+                    raw_context, file_refs, token_cost, access_count, is_active
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1)
+                """,
+                (
+                    memory_id,
+                    project_hash,
+                    branch,
+                    category,
+                    clean_summary,
+                    raw_context.strip() if raw_context else None,
+                    json.dumps(hashed_refs),
+                    token_cost,
+                ),
+            )
+            if query_vec is not None:
+                self._upsert_embedding(conn, vec_ready, memory_id, query_vec)
+            return CheckpointResult(
+                id=memory_id,
+                status="created",
+                category=category,
+                summary=clean_summary,
+                token_cost=token_cost,
+                summary_truncated=was_truncated,
+                similarity=None,
+                file_refs=hashed_refs,
+            )
 
     def recall(
         self,
@@ -586,8 +594,7 @@ class MemoryStore:
                 for rr in raw_rows:
                     raw_tokens_avoided += estimate_tokens(str(rr["raw_context"]))
 
-                conn.execute("BEGIN IMMEDIATE")
-                try:
+                with _write_tx(conn):
                     conn.execute(
                         f"UPDATE memories SET access_count = access_count + 1 WHERE id IN ({placeholders})",
                         accessed_ids,
@@ -600,10 +607,6 @@ class MemoryStore:
                             """,
                             (tokens_used + raw_tokens_avoided, tokens_used),
                         )
-                    conn.execute("COMMIT")
-                except Exception:
-                    conn.execute("ROLLBACK")
-                    raise
 
             return RecallResult(
                 items=items,
@@ -630,16 +633,11 @@ class MemoryStore:
             file_refs = _parse_file_refs(row["file_refs"])
             statuses = check_file_refs_staleness(file_refs, project_root)
 
-            conn.execute("BEGIN IMMEDIATE")
-            try:
+            with _write_tx(conn):
                 conn.execute(
                     "UPDATE memories SET access_count = access_count + 1 WHERE id = ?",
                     (memory_id,),
                 )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
 
             return ExpandResult(
                 id=str(row["id"]),
@@ -765,52 +763,40 @@ class MemoryStore:
         original_tokens: int,
         compacted_tokens: int,
     ) -> None:
-        with self._connect() as (conn, _):
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO artifact_cache (
-                        file_hash, file_path, language, compacted_content,
-                        original_tokens, compacted_tokens
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(file_hash) DO UPDATE SET
-                        file_path = excluded.file_path,
-                        compacted_content = excluded.compacted_content,
-                        original_tokens = excluded.original_tokens,
-                        compacted_tokens = excluded.compacted_tokens,
-                        created_at = CURRENT_TIMESTAMP
-                    """,
-                    (
-                        file_hash,
-                        file_path,
-                        language,
-                        compacted_content,
-                        original_tokens,
-                        compacted_tokens,
-                    ),
+        with self._connect(write=True) as (conn, _):
+            conn.execute(
+                """
+                INSERT INTO artifact_cache (
+                    file_hash, file_path, language, compacted_content,
+                    original_tokens, compacted_tokens
                 )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(file_hash) DO UPDATE SET
+                    file_path = excluded.file_path,
+                    compacted_content = excluded.compacted_content,
+                    original_tokens = excluded.original_tokens,
+                    compacted_tokens = excluded.compacted_tokens,
+                    created_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    file_hash,
+                    file_path,
+                    language,
+                    compacted_content,
+                    original_tokens,
+                    compacted_tokens,
+                ),
+            )
 
     def record_metric(self, event_type: str, original_tokens: int, returned_tokens: int) -> None:
-        with self._connect() as (conn, _):
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO token_metrics (event_type, original_tokens, returned_tokens)
-                    VALUES (?, ?, ?)
-                    """,
-                    (event_type, int(original_tokens), int(returned_tokens)),
-                )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+        with self._connect(write=True) as (conn, _):
+            conn.execute(
+                """
+                INSERT INTO token_metrics (event_type, original_tokens, returned_tokens)
+                VALUES (?, ?, ?)
+                """,
+                (event_type, int(original_tokens), int(returned_tokens)),
+            )
 
     def get_stats(self, project_hash: str | None = None) -> dict[str, Any]:
         with self._connect() as (conn, vec_ready):
