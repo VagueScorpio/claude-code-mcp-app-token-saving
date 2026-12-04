@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections import OrderedDict
 
 from claude_token_saver_memory.tokens import truncate_to_tokens
 
@@ -49,14 +48,8 @@ _NORMALIZE_SIG_RE = re.compile(
 
 def strip_ansi(text: str) -> str:
     """Remove terminal ANSI color/cursor escape sequences and carriage-return progress updates."""
-    cleaned = _ANSI_RE.sub("", text)
-    # Collapse terminal spinner/progress bar overwrites (`...\rfinal`).
-    lines = []
-    for raw_line in cleaned.replace("\r\n", "\n").split("\n"):
-        if "\r" in raw_line:
-            raw_line = raw_line.split("\r")[-1]
-        lines.append(raw_line)
-    return "\n".join(lines)
+    cleaned = _ANSI_RE.sub("", text).replace("\r\n", "\n")
+    return "\n".join(ln.rsplit("\r", 1)[-1] for ln in cleaned.split("\n"))
 
 
 def _signature(line: str) -> str:
@@ -72,7 +65,7 @@ def fold_log_output(content: str, max_tokens: int = 600) -> str:
 
     passing_count = 0
     internal_frames_collapsed = 0
-    dedup_counts: OrderedDict[str, list[object]] = OrderedDict()
+    dedup_counts: dict[str, list[object]] = {}
     py_followup = 0
 
     for line in raw_lines:
@@ -88,19 +81,15 @@ def fold_log_output(content: str, max_tokens: int = 600) -> str:
             py_followup = 0
             continue
 
+        prev_followup = py_followup
+        py_followup = 0
         is_frame_followup = False
-        if py_followup > 0:
-            if line[:1].isspace() and not _PY_FILE_FRAME_RE.match(line):
-                if py_followup == 2:
-                    is_frame_followup = True
-                    py_followup = 1
-                elif py_followup == 1 and set(stripped) <= {"~", "^", " "}:
-                    is_frame_followup = True
-                    py_followup = 0
-                else:
-                    py_followup = 0
-            else:
-                py_followup = 0
+        if prev_followup > 0 and line[:1].isspace() and not _PY_FILE_FRAME_RE.match(line):
+            if prev_followup == 2:
+                is_frame_followup = True
+                py_followup = 1
+            elif set(stripped) <= {"~", "^", " "}:
+                is_frame_followup = True
 
         if _PY_FILE_FRAME_RE.match(line):
             py_followup = 2
@@ -128,23 +117,15 @@ def fold_log_output(content: str, max_tokens: int = 600) -> str:
         rendered.append(f"[collapsed {internal_frames_collapsed} internal/library stack frames]")
 
     entries = list(dedup_counts.values())
-    has_high_priority = any(bool(e[2]) for e in entries)
-    if has_high_priority:
+    if any(bool(e[2]) for e in entries):
         other_indices = [idx for idx, e in enumerate(entries) if not bool(e[2])]
         keep_other = set(other_indices[-6:])
         omitted_count = len(other_indices) - len(keep_other)
         if omitted_count > 0:
             rendered.append(f"[omitted {omitted_count} verbose log lines]")
-        for idx, entry in enumerate(entries):
-            if bool(entry[2]) or idx in keep_other:
-                text = str(entry[0])
-                count = int(entry[1])
-                rendered.append(f"{text} (x{count})" if count > 1 else text)
-    else:
-        for entry in entries:
-            text = str(entry[0])
-            count = int(entry[1])
-            rendered.append(f"{text} (x{count})" if count > 1 else text)
+        entries = [e for idx, e in enumerate(entries) if bool(e[2]) or idx in keep_other]
+
+    rendered.extend(f"{e[0]} (x{e[1]})" if int(e[1]) > 1 else str(e[0]) for e in entries)
 
     result = "\n".join(rendered)
     result, _ = truncate_to_tokens(result, max_tokens)
