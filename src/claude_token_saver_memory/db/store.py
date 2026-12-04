@@ -8,7 +8,7 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -133,20 +133,14 @@ def _write_tx(conn: sqlite3.Connection) -> Iterator[None]:
         raise
 
 
+@dataclass
 class MemoryStore:
     """Manages SQLite working memory for a single project database."""
 
-    def __init__(
-        self,
-        db_path: Path,
-        embedder: EmbeddingProvider,
-        busy_timeout_ms: int = 5000,
-        dedup_threshold: float = DEDUP_COSINE_THRESHOLD,
-    ) -> None:
-        self.db_path = db_path
-        self.embedder = embedder
-        self.busy_timeout_ms = busy_timeout_ms
-        self.dedup_threshold = dedup_threshold
+    db_path: Path
+    embedder: EmbeddingProvider
+    busy_timeout_ms: int = 5000
+    dedup_threshold: float = DEDUP_COSINE_THRESHOLD
 
     @contextmanager
     def _connect(self, *, write: bool = False) -> Iterator[tuple[sqlite3.Connection, bool]]:
@@ -185,14 +179,12 @@ class MemoryStore:
             (memory_id, blob, int(vec.size), self.embedder.model_name),
         )
         if vec_ready and int(vec.size) == self.embedder.dim:
-            try:
+            with suppress(sqlite3.Error):
                 conn.execute("DELETE FROM memories_vec WHERE memory_id = ?", (memory_id,))
                 conn.execute(
                     "INSERT INTO memories_vec (memory_id, embedding) VALUES (?, ?)",
                     (memory_id, blob),
                 )
-            except sqlite3.Error:
-                pass
 
     def _find_near_duplicate(
         self,
@@ -330,13 +322,11 @@ class MemoryStore:
                         retired_ids,
                     )
                     if vec_ready:
-                        try:
+                        with suppress(sqlite3.Error):
                             conn.execute(
                                 f"DELETE FROM memories_vec WHERE memory_id IN ({placeholders})",
                                 retired_ids,
                             )
-                        except sqlite3.Error:
-                            pass
 
             memory_id = f"mem_{uuid.uuid4().hex[:12]}"
             conn.execute(
