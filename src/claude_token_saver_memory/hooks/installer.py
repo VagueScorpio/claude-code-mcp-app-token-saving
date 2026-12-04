@@ -26,29 +26,27 @@ CLAUDE_MD_SNIPPET = f"""{CLAUDE_MD_START}
 HOOK_MARKER = "claude-token-saver-memory"
 
 
+def _cli_argv(subargs: list[str]) -> list[str]:
+    exe = shutil.which("claude-token-saver-memory")
+    return [exe, *subargs] if exe else [sys.executable, "-m", "claude_token_saver_memory", *subargs]
+
+
+def _quote_args(args: list[str]) -> str:
+    return " ".join(f'"{a}"' if " " in a else a for a in args)
+
+
 def resolve_cli_command(subargs: list[str]) -> str:
     """Build a cross-platform command string safe for both Windows and Linux."""
-    exe = shutil.which("claude-token-saver-memory")
-    if exe:
-        base = f'"{exe}"' if " " in exe else exe
-        return " ".join([base, *subargs])
-    py = sys.executable
-    quoted_py = f'"{py}"' if " " in py else py
-    return " ".join([quoted_py, "-m", "claude_token_saver_memory", *subargs])
+    return _quote_args(_cli_argv(subargs))
 
 
 def _is_our_hook_entry(entry: Any) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    hooks = entry.get("hooks")
-    if not isinstance(hooks, list):
-        return False
-    for h in hooks:
-        if isinstance(h, dict):
-            cmd = str(h.get("command", ""))
-            if HOOK_MARKER in cmd or "claude_token_saver_memory" in cmd:
-                return True
-    return False
+    hooks = entry.get("hooks") if isinstance(entry, dict) else None
+    return isinstance(hooks, list) and any(
+        isinstance(h, dict)
+        and (HOOK_MARKER in str(h.get("command", "")) or "claude_token_saver_memory" in str(h.get("command", "")))
+        for h in hooks
+    )
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -126,17 +124,7 @@ def install_hooks(
         if not isinstance(existing, list):
             existing = []
         filtered = [entry for entry in existing if not _is_our_hook_entry(entry)]
-        filtered.append(
-            {
-                "matcher": "",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": cmd,
-                    }
-                ],
-            }
-        )
+        filtered.append({"matcher": "", "hooks": [{"type": "command", "command": cmd}]})
         hooks[event_name] = filtered
 
     _atomic_write_text(target_settings, json.dumps(data, indent=2) + "\n")
@@ -157,15 +145,9 @@ def install_hooks(
         _atomic_write_text(target_md, new_md)
         claude_md_updated = True
 
-    mcp_cmd = ["claude", "mcp", "add", "-s", "user", "claude-token-saver-memory", "--"]
-    exe = shutil.which("claude-token-saver-memory")
-    if exe:
-        mcp_cmd.extend([exe, "serve"])
-    else:
-        mcp_cmd.extend([sys.executable, "-m", "claude_token_saver_memory", "serve"])
-
+    mcp_cmd = ["claude", "mcp", "add", "-s", "user", HOOK_MARKER, "--", *_cli_argv(["serve"])]
     mcp_registered = False
-    mcp_message = " ".join(f'"{c}"' if " " in c else c for c in mcp_cmd)
+    mcp_message = _quote_args(mcp_cmd)
     if register_mcp:
         claude_bin = shutil.which("claude")
         if not claude_bin:
