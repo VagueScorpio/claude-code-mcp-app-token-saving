@@ -119,25 +119,16 @@ def check_file_refs_staleness(
             status = "missing"
         elif not stored:
             status = "unhashed"
-        elif current != stored:
-            status = "stale"
         else:
-            status = "fresh"
-        statuses.append(
-            FileRefStatus(
-                path=path,
-                status=status,
-            )
-        )
+            status = "stale" if current != stored else "fresh"
+        statuses.append(FileRefStatus(path=path, status=status))
     return statuses
 
 
 def format_staleness_flags(statuses: list[FileRefStatus]) -> list[str]:
     """Format compact staleness tags for memory_recall and SessionStart."""
-    flags: list[str] = []
-    for s in statuses:
-        if s.status == "stale":
-            flags.append(f"[STALE: {s.path} modified]")
-        elif s.status == "missing":
-            flags.append(f"[MISSING: {s.path}]")
-    return flags
+    return [
+        f"[STALE: {s.path} modified]" if s.status == "stale" else f"[MISSING: {s.path}]"
+        for s in statuses
+        if s.status in {"stale", "missing"}
+    ]
