@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from claude_token_saver_memory.files import (
     build_file_refs,
     check_file_refs_staleness,
     compute_bytes_sha256,
     format_staleness_flags,
     normalize_rel_path,
+    resolve_project_path,
 )
 
 
@@ -52,3 +55,37 @@ def test_file_staleness_detects_fresh_stale_and_missing(sample_repo: Path) -> No
     missing_statuses = check_file_refs_staleness(refs, sample_repo)
     assert missing_statuses[0].status == "missing"
     assert format_staleness_flags(missing_statuses) == ["[MISSING: src/auth.py]"]
+
+
+def test_path_traversal_and_external_paths_rejected(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("top-secret", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="outside project root"):
+        resolve_project_path("../secret.txt", repo)
+
+    with pytest.raises(ValueError, match="outside project root"):
+        normalize_rel_path(str(secret), repo)
+
+    # Out-of-repo file_refs are skipped without hashing external files
+    inside = repo / "ok.py"
+    inside.write_text("x = 1\n", encoding="utf-8")
+    refs = build_file_refs(["ok.py", "../secret.txt", str(secret)], repo)
+    assert [r["path"] for r in refs] == ["ok.py"]
+
+
+def test_remote_url_normalization_matches_across_https_tokens_ssh_and_ports() -> None:
+    from claude_token_saver_memory.project import _normalize_remote_url
+
+    expected = "github.com/vaguescorpio/repo"
+    variants = [
+        "https://github.com/VagueScorpio/Repo.git",
+        "https://VagueScorpio:ghp_secret@github.com/VagueScorpio/Repo.GIT/",
+        "git@github.com:VagueScorpio/Repo.git",
+        "GIT@GitHub.COM:VagueScorpio/Repo.GIT",
+        "ssh://git@github.com:22/VagueScorpio/Repo.git",
+    ]
+    for url in variants:
+        assert _normalize_remote_url(url) == expected

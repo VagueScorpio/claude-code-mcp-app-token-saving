@@ -183,3 +183,220 @@ def test_numpy_vector_fallback_when_sqlite_vec_unavailable(
     stats = store.get_stats(project_hash="proj1")
     assert stats["sqlite_vec_enabled"] is False
     assert stats["embeddings_stored"] == 1
+
+
+def test_filtered_recall_not_starved_by_other_categories_or_retired_task_state(
+    tmp_path: Path, sample_repo: Path
+) -> None:
+    import numpy as np
+
+    class ControlledEmbedder:
+        model_name = "controlled-v1"
+        dim = 4
+
+        def embed(self, text: str) -> np.ndarray | None:
+            low = text.lower()
+            if "query_target" in low or "bug_top" in low:
+                v = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            elif "dec_other" in low or "retired_state" in low:
+                v = np.array([0.99, 0.14, 0.0, 0.0], dtype=np.float32)
+            elif "bug_second" in low:
+                v = np.array([0.95, 0.31, 0.0, 0.0], dtype=np.float32)
+            else:
+                v = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+            return v / np.linalg.norm(v)
+
+    store = MemoryStore(tmp_path / "knn.db", embedder=ControlledEmbedder(), dedup_threshold=0.999)
+    store.checkpoint(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        category="bugfix",
+        summary="bug_top first matching issue",
+    )
+    store.checkpoint(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        category="bugfix",
+        summary="bug_second second matching issue",
+    )
+    store.checkpoint(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        category="bugfix",
+        summary="unrelated bugfix item",
+    )
+    for idx in range(4):
+        store.checkpoint(
+            project_hash="proj1",
+            branch="main",
+            project_root=sample_repo,
+            category="decision",
+            summary=f"dec_other decision {idx}",
+        )
+    # Retire several task_state entries
+    for idx in range(4):
+        store.checkpoint(
+            project_hash="proj1",
+            branch="main",
+            project_root=sample_repo,
+            category="task_state",
+            summary=f"retired_state delta {idx}",
+        )
+
+    res = store.recall(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        query="query_target",
+        category="bugfix",
+        token_budget=500,
+    )
+    summaries = [item.summary for item in res.items]
+    assert "bug_top first matching issue" in summaries
+    assert "bug_second second matching issue" in summaries
+
+
+def test_null_provider_does_not_freeze_vec_dim_and_model_switch_is_isolated(
+    tmp_path: Path, sample_repo: Path
+) -> None:
+    import numpy as np
+
+    class CustomDimEmbedder:
+        def __init__(self, model_name: str, dim: int, vec: list[float]) -> None:
+            self.model_name = model_name
+            self.dim = dim
+            self._vec = np.asarray(vec, dtype=np.float32)
+            self._vec = self._vec / np.linalg.norm(self._vec)
+
+        def embed(self, _text: str) -> np.ndarray | None:
+            return self._vec
+
+    db_path = tmp_path / "model_switch.db"
+
+    # 1) Touch DB with NullEmbeddingProvider first (like PreCompact / status)
+    null_store = MemoryStore(db_path, embedder=NullEmbeddingProvider())
+    null_store.checkpoint(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        category="task_state",
+        summary="Initial pre-compact state before any model runs",
+    )
+
+    # 2) Now use a 768-dim model -> memories_vec should initialize at 768 dims cleanly
+    emb_768 = CustomDimEmbedder("custom-768", 768, [1.0] + [0.0] * 767)
+    store_768 = MemoryStore(db_path, embedder=emb_768)
+    cp_768 = store_768.checkpoint(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        category="decision",
+        summary="Use 768-dim embeddings for semantic search",
+    )
+    assert cp_768.status == "created"
+    assert store_768.get_stats(project_hash="proj1")["sqlite_vec_enabled"] is True
+
+    # 3) Switching to a different model with identical numerical vector must NOT deduplicate across models
+    emb_other = CustomDimEmbedder("different-768-model", 768, [1.0] + [0.0] * 767)
+    store_other = MemoryStore(db_path, embedder=emb_other)
+    cp_other = store_other.checkpoint(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        category="decision",
+        summary="Completely distinct wording that would only match if vectors leaked across models",
+    )
+    assert cp_other.status == "created"
+
+
+def test_open_connection_closes_handle_on_init_failure(monkeypatch, tmp_path: Path) -> None:
+    import sqlite3
+
+    import pytest
+
+    from claude_token_saver_memory.db import schema as schema_mod
+
+    closed = {"called": False}
+    real_connect = sqlite3.connect
+
+    class TrackingConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+            self.row_factory = None
+
+        def execute(self, sql: str, *args):
+            if "journal_mode=WAL" in sql:
+                raise sqlite3.OperationalError("simulated database lock")
+            return self._inner.execute(sql, *args)
+
+        def close(self) -> None:
+            closed["called"] = True
+            self._inner.close()
+
+    monkeypatch.setattr(
+        schema_mod.sqlite3,
+        "connect",
+        lambda *a, **kw: TrackingConn(real_connect(*a, **kw)),
+    )
+    with pytest.raises(sqlite3.OperationalError, match="simulated database lock"):
+        schema_mod.open_connection(tmp_path / "locked.db")
+    assert closed["called"] is True
+
+
+def test_bootstrap_escapes_branch_and_tiny_truncate_respects_max_tokens(
+    tmp_path: Path, sample_repo: Path
+) -> None:
+    from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
+
+    short, was_trunc = truncate_to_tokens("hello world foo bar", max_tokens=1, suffix="...")
+    assert was_trunc is True
+    assert estimate_tokens(short) <= 1
+
+    store = MemoryStore(tmp_path / "escape.db", embedder=NullEmbeddingProvider())
+    store.checkpoint(
+        project_hash="proj1",
+        branch='feat/"quote"<tag>',
+        project_root=sample_repo,
+        category="task_state",
+        summary="Verify XML attribute escaping on bootstrap block",
+    )
+    boot = store.get_bootstrap_context(
+        project_hash="proj1",
+        branch='feat/"quote"<tag>',
+        project_root=sample_repo,
+        max_tokens=30,
+    )
+    assert 'branch="feat/&quot;quote&quot;&lt;tag&gt;"' in boot.text
+    assert boot.text.startswith('<session-bootstrap branch="')
+    assert boot.text.endswith("</session-bootstrap>")
+
+
+def test_deduplicated_checkpoint_backfills_missing_embedding(
+    tmp_path: Path, sample_repo: Path, embedder
+) -> None:
+    db_path = tmp_path / "backfill.db"
+    offline_store = MemoryStore(db_path, embedder=NullEmbeddingProvider())
+    c1 = offline_store.checkpoint(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        category="decision",
+        summary="Cache AST skeletons by language and SHA-256",
+    )
+    assert c1.status == "created"
+    assert offline_store.get_stats(project_hash="proj1")["embeddings_stored"] == 0
+
+    online_store = MemoryStore(db_path, embedder=embedder)
+    c2 = online_store.checkpoint(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        category="decision",
+        summary="Cache AST skeletons by language and SHA-256",
+    )
+    assert c2.status == "deduplicated"
+    assert c2.id == c1.id
+    assert online_store.get_stats(project_hash="proj1")["embeddings_stored"] == 1

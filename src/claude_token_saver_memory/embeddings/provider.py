@@ -23,9 +23,6 @@ class EmbeddingProvider(Protocol):
     @property
     def dim(self) -> int: ...
 
-    @property
-    def is_available(self) -> bool: ...
-
     def embed(self, text: str) -> np.ndarray | None: ...
 
 
@@ -65,7 +62,7 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
 class NullEmbeddingProvider:
     """No-op provider used when embeddings are explicitly disabled."""
 
-    def __init__(self, model_name: str = "disabled", dim: int = EMBEDDING_DIM) -> None:
+    def __init__(self, model_name: str = "disabled", dim: int = 0) -> None:
         self._model_name = model_name
         self._dim = dim
 
@@ -76,10 +73,6 @@ class NullEmbeddingProvider:
     @property
     def dim(self) -> int:
         return self._dim
-
-    @property
-    def is_available(self) -> bool:
-        return False
 
     def embed(self, text: str) -> np.ndarray | None:
         return None
@@ -96,11 +89,11 @@ class FastEmbedProvider:
     def __init__(
         self,
         model_name: str = DEFAULT_EMBED_MODEL,
-        dim: int = EMBEDDING_DIM,
+        dim: int | None = None,
         enabled: bool = True,
     ) -> None:
         self._model_name = model_name
-        self._dim = dim
+        self._dim = dim if dim is not None else (EMBEDDING_DIM if model_name == DEFAULT_EMBED_MODEL else 0)
         self._enabled = enabled
         self._model: object | None = None
         self._failed = False
@@ -118,10 +111,6 @@ class FastEmbedProvider:
     @property
     def last_error(self) -> str | None:
         return self._last_error
-
-    @property
-    def is_available(self) -> bool:
-        return self._enabled and not self._failed
 
     def _ensure_loaded(self) -> object | None:
         if not self._enabled or self._failed:

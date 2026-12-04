@@ -29,10 +29,6 @@ class DeterministicEmbedder:
     def dim(self) -> int:
         return self._dim
 
-    @property
-    def is_available(self) -> bool:
-        return True
-
     def embed(self, text: str) -> np.ndarray | None:
         tokens = _WORD_RE.findall(text.lower())
         if not tokens:

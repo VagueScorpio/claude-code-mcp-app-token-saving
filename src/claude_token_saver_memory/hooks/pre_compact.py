@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -22,6 +23,40 @@ _DECISION_CUE_RE = re.compile(
 )
 
 
+def _read_tail_lines(
+    transcript_path: Path,
+    max_lines: int,
+    max_bytes: int = 8 * 1024 * 1024,
+) -> list[str]:
+    """Read up to the last max_lines lines from a JSONL file by seeking backward from EOF."""
+    if max_lines <= 0:
+        return []
+    chunk_size = 65536
+    chunks: list[bytes] = []
+    bytes_read = 0
+    newlines_found = 0
+
+    with transcript_path.open("rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        pos = fh.tell()
+        while pos > 0 and newlines_found <= max_lines and bytes_read < max_bytes:
+            step = min(chunk_size, pos, max_bytes - bytes_read)
+            pos -= step
+            fh.seek(pos, os.SEEK_SET)
+            buf = fh.read(step)
+            chunks.append(buf)
+            bytes_read += len(buf)
+            newlines_found += buf.count(b"\n")
+
+    if not chunks:
+        return []
+    data = b"".join(reversed(chunks))
+    if pos > 0 and b"\n" in data:
+        data = data.split(b"\n", 1)[1]
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return lines[-max_lines:] if len(lines) > max_lines else lines
+
+
 def extract_transcript_delta(
     transcript_path: Path,
     project_root: Path,
@@ -31,8 +66,7 @@ def extract_transcript_delta(
     if not transcript_path.is_file():
         return {"files": [], "errors": [], "todos": [], "notes": []}
 
-    raw_lines = transcript_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    tail = raw_lines[-max_tail_lines:] if len(raw_lines) > max_tail_lines else raw_lines
+    tail = _read_tail_lines(transcript_path, max_tail_lines)
 
     touched_files: list[str] = []
     seen_files: set[str] = set()
@@ -52,6 +86,7 @@ def extract_transcript_delta(
             continue
 
         msg = entry.get("message") if isinstance(entry.get("message"), dict) else entry
+        role = str(msg.get("role") or entry.get("role") or entry.get("type") or "").lower()
         content = msg.get("content")
         blocks: list[Any] = content if isinstance(content, list) else (
             [{"type": "text", "text": content}] if isinstance(content, str) else []
@@ -70,7 +105,10 @@ def extract_transcript_delta(
                 if name in _EDIT_TOOLS:
                     fp = inp.get("file_path") or inp.get("path") or inp.get("notebook_path")
                     if isinstance(fp, str) and fp.strip():
-                        norm = normalize_rel_path(fp, project_root)
+                        try:
+                            norm = normalize_rel_path(fp, project_root)
+                        except ValueError:
+                            continue
                         if norm not in seen_files:
                             seen_files.add(norm)
                             touched_files.append(norm)
@@ -89,7 +127,7 @@ def extract_transcript_delta(
                 if first_line and first_line not in recent_errors:
                     recent_errors.append(first_line[:160])
 
-            elif btype == "text":
+            elif btype == "text" and role == "assistant":
                 text = str(block.get("text", ""))
                 for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
                     s = sentence.strip()

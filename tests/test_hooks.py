@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from claude_token_saver_memory.hooks.installer import (
     CLAUDE_MD_START,
     install_hooks,
@@ -133,9 +135,106 @@ def test_installer_is_idempotent_preserves_existing_hooks_and_uninstalls(tmp_pat
 
     removed = uninstall_hooks(settings_path=settings_path)
     assert removed["removed"] == 2
+    assert removed["backup_path"] is not None
     data_after = json.loads(settings_path.read_text(encoding="utf-8"))
     assert len(data_after["hooks"]["SessionStart"]) == 1
     assert len(data_after["hooks"]["PreCompact"]) == 0
+
+
+def test_installer_does_not_clobber_backup_on_corrupt_settings(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    backup_path = tmp_path / "settings.json.bak"
+    backup_path.write_text('{"good": true}\n', encoding="utf-8")
+    settings_path.write_text("{broken json", encoding="utf-8")
+
+    with pytest.raises(json.JSONDecodeError):
+        install_hooks(settings_path=settings_path)
+
+    # Existing valid backup must remain untouched, and no .tmp files left behind
+    assert json.loads(backup_path.read_text(encoding="utf-8")) == {"good": True}
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_installer_register_mcp_resolves_windows_cmd_utf8_and_timeout(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import subprocess as sp
+
+    from claude_token_saver_memory.hooks import installer as inst_mod
+
+    settings_path = tmp_path / "settings.json"
+    captured: dict[str, object] = {}
+
+    def fake_which(cmd: str) -> str | None:
+        if cmd == "claude":
+            return r"C:\Users\dev\AppData\Roaming\npm\claude.cmd"
+        return None
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return sp.CompletedProcess(args=cmd, returncode=0, stdout="✓ Added MCP server\n", stderr="")
+
+    monkeypatch.setattr(inst_mod.shutil, "which", fake_which)
+    monkeypatch.setattr(inst_mod.subprocess, "run", fake_run)
+
+    res = install_hooks(settings_path=settings_path, register_mcp=True)
+    assert res["mcp_registered"] is True
+    assert captured["cmd"][0] == r"C:\Users\dev\AppData\Roaming\npm\claude.cmd"  # type: ignore[index]
+    assert captured["kwargs"]["encoding"] == "utf-8"  # type: ignore[index]
+    assert captured["kwargs"]["errors"] == "replace"  # type: ignore[index]
+    assert captured["kwargs"]["timeout"] == 15  # type: ignore[index]
+
+    def fake_timeout(cmd, **kwargs):
+        raise sp.TimeoutExpired(cmd=cmd, timeout=15)
+
+    monkeypatch.setattr(inst_mod.subprocess, "run", fake_timeout)
+    res_timeout = install_hooks(settings_path=settings_path, register_mcp=True)
+    assert res_timeout["mcp_registered"] is False
+    assert "Timed out" in res_timeout["mcp_command"]
+
+
+def test_pre_compact_ignores_user_questions_and_seeks_tail(sample_repo: Path, tmp_path: Path) -> None:
+    from claude_token_saver_memory.hooks.pre_compact import extract_transcript_delta
+
+    transcript = tmp_path / "large.jsonl"
+    lines: list[str] = []
+    # Pad > 120 KB before the last 50 lines so multi-chunk backward seek is exercised
+    for idx in range(500):
+        lines.append(
+            json.dumps(
+                {
+                    "message": {
+                        "role": "user",
+                        "content": f"Filler line {idx}: " + ("x" * 260),
+                    }
+                }
+            )
+        )
+    lines.append(
+        json.dumps(
+            {
+                "message": {
+                    "role": "user",
+                    "content": "What is the root cause and what should our next step be?",
+                }
+            }
+        )
+    )
+    lines.append(
+        json.dumps(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "We decided to switch to token-bucket rate limiting for stability.",
+                }
+            }
+        )
+    )
+    transcript.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    delta = extract_transcript_delta(transcript, sample_repo, max_tail_lines=50)
+    assert delta["notes"] == ["We decided to switch to token-bucket rate limiting for stability."]
 
 
 def test_cli_doctor_and_status_smoke(monkeypatch, tmp_path: Path, sample_repo: Path, capsys) -> None:

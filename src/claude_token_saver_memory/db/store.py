@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import sqlite3
@@ -83,10 +84,8 @@ class MemoryItem:
     branch: str
     summary: str
     token_cost: int
-    score: float
     staleness_flags: list[str] = field(default_factory=list)
     has_raw_context: bool = False
-    updated_at: str = ""
 
 
 @dataclass
@@ -94,7 +93,6 @@ class RecallResult:
     items: list[MemoryItem]
     tokens_used: int
     token_budget: int
-    total_candidates: int
     search_mode: str  # "hybrid" | "fts5" | "recent"
     truncated_by_budget: bool = False
 
@@ -108,8 +106,6 @@ class ExpandResult:
     raw_context: str
     raw_truncated: bool
     file_statuses: list[FileRefStatus]
-    access_count: int
-    created_at: str
     updated_at: str
 
 
@@ -118,7 +114,6 @@ class BootstrapResult:
     text: str
     tokens_used: int
     has_content: bool
-    stale_count: int
 
 
 @dataclass
@@ -201,7 +196,7 @@ class MemoryStore:
         normalized_summary = " ".join(summary.split()).lower()
         rows = conn.execute(
             """
-            SELECT m.*, e.embedding
+            SELECT m.*, e.embedding, e.model AS emb_model, e.dim AS emb_dim
             FROM memories m
             LEFT JOIN memory_embeddings e ON e.memory_id = m.id
             WHERE m.project_hash = ?
@@ -217,7 +212,12 @@ class MemoryStore:
         for row in rows:
             if " ".join(str(row["summary"]).split()).lower() == normalized_summary:
                 return row, 1.0
-            if query_vec is not None and row["embedding"] is not None:
+            if (
+                query_vec is not None
+                and row["embedding"] is not None
+                and row["emb_model"] == self.embedder.model_name
+                and int(row["emb_dim"] or 0) == int(query_vec.size)
+            ):
                 cand_vec = unpack_vector(row["embedding"])
                 sim = cosine_similarity(query_vec, cand_vec)
                 if sim > best_sim:
@@ -278,6 +278,12 @@ class MemoryStore:
                         """,
                         (merged_raw, json.dumps(merged_refs), existing_row["id"]),
                     )
+                    if query_vec is not None and (
+                        existing_row["embedding"] is None
+                        or existing_row["emb_model"] != self.embedder.model_name
+                        or int(existing_row["emb_dim"] or 0) != int(query_vec.size)
+                    ):
+                        self._upsert_embedding(conn, vec_ready, str(existing_row["id"]), query_vec)
                     conn.execute("COMMIT")
                     return CheckpointResult(
                         id=str(existing_row["id"]),
@@ -292,15 +298,37 @@ class MemoryStore:
 
                 # For delta-only task_state, retire previous active task_state on this branch.
                 if category == "task_state":
-                    conn.execute(
+                    retired_rows = conn.execute(
                         """
-                        UPDATE memories
-                        SET is_active = 0, updated_at = CURRENT_TIMESTAMP
+                        SELECT id FROM memories
                         WHERE project_hash = ? AND branch = ?
                           AND category = 'task_state' AND is_active = 1
                         """,
                         (project_hash, branch),
-                    )
+                    ).fetchall()
+                    if retired_rows:
+                        retired_ids = [str(r["id"]) for r in retired_rows]
+                        placeholders = ",".join("?" for _ in retired_ids)
+                        conn.execute(
+                            f"""
+                            UPDATE memories
+                            SET is_active = 0, updated_at = CURRENT_TIMESTAMP
+                            WHERE id IN ({placeholders})
+                            """,
+                            retired_ids,
+                        )
+                        conn.execute(
+                            f"DELETE FROM memory_embeddings WHERE memory_id IN ({placeholders})",
+                            retired_ids,
+                        )
+                        if vec_ready:
+                            try:
+                                conn.execute(
+                                    f"DELETE FROM memories_vec WHERE memory_id IN ({placeholders})",
+                                    retired_ids,
+                                )
+                            except sqlite3.Error:
+                                pass
 
                 memory_id = f"mem_{uuid.uuid4().hex[:12]}"
                 conn.execute(
@@ -369,15 +397,25 @@ class MemoryStore:
                 params.append(category)
             where_sql = " AND ".join(where_clauses)
 
+            target_dim = int(query_vec.size) if query_vec is not None else int(self.embedder.dim)
             all_rows = conn.execute(
                 f"""
-                SELECT m.*, e.embedding
+                SELECT
+                    m.id,
+                    m.branch,
+                    m.category,
+                    m.summary,
+                    m.file_refs,
+                    m.token_cost,
+                    (m.raw_context IS NOT NULL AND m.raw_context != '') AS has_raw,
+                    (e.memory_id IS NOT NULL) AS has_model_emb
                 FROM memories m
-                LEFT JOIN memory_embeddings e ON e.memory_id = m.id
+                LEFT JOIN memory_embeddings e
+                    ON e.memory_id = m.id AND e.model = ? AND e.dim = ?
                 WHERE {where_sql}
                 ORDER BY m.updated_at DESC
                 """,
-                params,
+                [self.embedder.model_name, target_dim, *params],
             ).fetchall()
 
             if not all_rows:
@@ -385,7 +423,6 @@ class MemoryStore:
                     items=[],
                     tokens_used=0,
                     token_budget=budget,
-                    total_candidates=0,
                     search_mode="fts5" if query_vec is None else "hybrid",
                 )
 
@@ -417,9 +454,13 @@ class MemoryStore:
             if query_vec is not None:
                 vec_scored: list[tuple[str, float]] = []
                 used_vec0 = False
-                if vec_ready and int(query_vec.size) == self.embedder.dim:
+                if (
+                    vec_ready
+                    and int(query_vec.size) == self.embedder.dim
+                    and category is None
+                    and include_other_branches
+                ):
                     try:
-                        k = min(50, len(all_rows))
                         vec_rows = conn.execute(
                             """
                             SELECT memory_id, distance
@@ -427,22 +468,37 @@ class MemoryStore:
                             WHERE embedding MATCH ? AND k = ?
                             ORDER BY distance ASC
                             """,
-                            (pack_vector(query_vec), k),
+                            (pack_vector(query_vec), 50),
                         ).fetchall()
+                        candidate_hits: list[tuple[str, float]] = []
                         for r in vec_rows:
                             mid = str(r["memory_id"])
-                            if mid in row_by_id:
+                            if mid in row_by_id and bool(row_by_id[mid]["has_model_emb"]):
                                 # sqlite-vec L2 distance on unit vectors -> cosine sim = 1 - d^2 / 2
                                 dist = float(r["distance"])
                                 sim = max(-1.0, 1.0 - (dist * dist) / 2.0)
-                                vec_scored.append((mid, sim))
-                        used_vec0 = bool(vec_scored)
+                                candidate_hits.append((mid, sim))
+                        if candidate_hits and (
+                            len(candidate_hits) == len(vec_rows) or len(candidate_hits) >= 50
+                        ):
+                            vec_scored = candidate_hits
+                            used_vec0 = True
                     except sqlite3.Error:
                         used_vec0 = False
 
                 if not used_vec0:
-                    for mid, row in row_by_id.items():
-                        blob = row["embedding"]
+                    emb_rows = conn.execute(
+                        f"""
+                        SELECT e.memory_id, e.embedding
+                        FROM memory_embeddings e
+                        JOIN memories m ON m.id = e.memory_id
+                        WHERE e.model = ? AND e.dim = ? AND {where_sql}
+                        """,
+                        [self.embedder.model_name, target_dim, *params],
+                    ).fetchall()
+                    emb_by_id = {str(r["memory_id"]): r["embedding"] for r in emb_rows}
+                    for mid in row_by_id:
+                        blob = emb_by_id.get(mid)
                         if blob is None:
                             continue
                         sim = cosine_similarity(query_vec, unpack_vector(blob))
@@ -487,23 +543,26 @@ class MemoryStore:
             truncated_by_budget = False
             accessed_ids: list[str] = []
 
-            for mid, score in scored:
+            for mid, _score in scored:
                 row = row_by_id[mid]
                 file_refs = _parse_file_refs(row["file_refs"])
                 statuses = check_file_refs_staleness(file_refs, project_root)
                 flags = format_staleness_flags(statuses)
 
-                entry_tokens = int(row["token_cost"]) + estimate_tokens(" ".join(flags)) + 12
+                flag_tokens = estimate_tokens(" ".join(flags))
+                entry_tokens = int(row["token_cost"]) + flag_tokens + 12
                 if items and tokens_used + entry_tokens > budget:
                     truncated_by_budget = True
                     continue
                 if not items and entry_tokens > budget:
                     # Always fit at least the single top result within budget.
-                    summary_text, _ = truncate_to_tokens(str(row["summary"]), max(20, budget - 16))
-                    entry_tokens = estimate_tokens(summary_text) + 12
+                    summary_budget = max(8, budget - flag_tokens - 12)
+                    summary_text, _ = truncate_to_tokens(str(row["summary"]), summary_budget)
+                    entry_tokens = estimate_tokens(summary_text) + flag_tokens + 12
                 else:
                     summary_text = str(row["summary"])
 
+                has_raw = bool(row["has_raw"])
                 items.append(
                     MemoryItem(
                         id=mid,
@@ -511,21 +570,28 @@ class MemoryStore:
                         branch=str(row["branch"]),
                         summary=summary_text,
                         token_cost=entry_tokens,
-                        score=round(score, 5),
                         staleness_flags=flags,
-                        has_raw_context=bool(row["raw_context"]),
-                        updated_at=str(row["updated_at"]),
+                        has_raw_context=has_raw,
                     )
                 )
                 tokens_used += entry_tokens
                 accessed_ids.append(mid)
-                if row["raw_context"]:
-                    raw_tokens_avoided += estimate_tokens(str(row["raw_context"]))
 
             if accessed_ids:
+                placeholders = ",".join("?" for _ in accessed_ids)
+                raw_rows = conn.execute(
+                    f"""
+                    SELECT raw_context
+                    FROM memories
+                    WHERE id IN ({placeholders}) AND raw_context IS NOT NULL AND raw_context != ''
+                    """,
+                    accessed_ids,
+                ).fetchall()
+                for rr in raw_rows:
+                    raw_tokens_avoided += estimate_tokens(str(rr["raw_context"]))
+
                 conn.execute("BEGIN IMMEDIATE")
                 try:
-                    placeholders = ",".join("?" for _ in accessed_ids)
                     conn.execute(
                         f"UPDATE memories SET access_count = access_count + 1 WHERE id IN ({placeholders})",
                         accessed_ids,
@@ -547,7 +613,6 @@ class MemoryStore:
                 items=items,
                 tokens_used=tokens_used,
                 token_budget=budget,
-                total_candidates=len(scored),
                 search_mode=search_mode,
                 truncated_by_budget=truncated_by_budget,
             )
@@ -588,8 +653,6 @@ class MemoryStore:
                 raw_context=raw_text,
                 raw_truncated=raw_truncated,
                 file_statuses=statuses,
-                access_count=int(row["access_count"]) + 1,
-                created_at=str(row["created_at"]),
                 updated_at=str(row["updated_at"]),
             )
 
@@ -626,9 +689,12 @@ class MemoryStore:
             ).fetchall()
 
         if task_row is None and not recent_rows:
-            return BootstrapResult(text="", tokens_used=0, has_content=False, stale_count=0)
+            return BootstrapResult(text="", tokens_used=0, has_content=False)
 
-        lines: list[str] = [f"<session-bootstrap branch=\"{branch}\">"]
+        safe_branch = html.escape(branch, quote=True)
+        open_tag = f'<session-bootstrap branch="{safe_branch}">'
+        close_tag = "</session-bootstrap>"
+        lines: list[str] = [open_tag]
         stale_warnings: list[str] = []
 
         if task_row is not None:
@@ -662,14 +728,22 @@ class MemoryStore:
             if estimate_tokens(warn_line) <= remaining:
                 lines.append(warn_line)
 
-        lines.append("</session-bootstrap>")
+        lines.append(close_tag)
         block = "\n".join(lines)
-        block, _ = truncate_to_tokens(block, max_tokens, suffix="\n</session-bootstrap>")
+        if estimate_tokens(block) > max_tokens:
+            wrapper_tokens = estimate_tokens(f"{open_tag}\n{close_tag}")
+            inner_budget = max(0, max_tokens - wrapper_tokens)
+            inner_text = "\n".join(lines[1:-1])
+            trimmed_inner, _ = truncate_to_tokens(inner_text, inner_budget)
+            block = (
+                f"{open_tag}\n{trimmed_inner}\n{close_tag}"
+                if trimmed_inner
+                else f"{open_tag}\n{close_tag}"
+            )
         return BootstrapResult(
             text=block,
             tokens_used=estimate_tokens(block),
             has_content=True,
-            stale_count=len(unique_stale),
         )
 
     def get_cached_artifact(self, file_hash: str) -> CachedArtifact | None:

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -13,7 +15,6 @@ class ProjectContext:
     root: Path
     project_hash: str
     branch: str
-    is_git: bool
 
 
 def _run_git(args: list[str], cwd: Path) -> str | None:
@@ -36,19 +37,30 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
     return None
 
 
+_SCP_REMOTE_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")
+_WIN_PATH_RE = re.compile(r"^[A-Za-z]:[/\\]")
+
+
 def _normalize_remote_url(url: str) -> str:
-    """Normalize git remote URLs (https/ssh, .git suffix, case) so Windows & Linux share hashes."""
+    """Normalize git remote URLs (https/ssh, userinfo, port, .git suffix, case) across OSes."""
     u = url.strip().rstrip("/")
-    if u.endswith(".git"):
-        u = u[:-4]
-    # Convert git@github.com:user/repo -> github.com/user/repo
-    if u.startswith("git@") and ":" in u:
-        host_and_path = u[4:].replace(":", "/", 1)
-        u = host_and_path
-    for prefix in ("https://", "http://", "ssh://git@", "ssh://"):
-        if u.lower().startswith(prefix):
-            u = u[len(prefix) :]
-            break
+    if not u:
+        return ""
+    if u.lower().endswith(".git"):
+        u = u[:-4].rstrip("/")
+
+    if "://" in u:
+        parts = urlsplit(u)
+        host = (parts.hostname or "").lower()
+        path = parts.path.lstrip("/")
+        if host:
+            return f"{host}/{path}".rstrip("/").lower()
+
+    scp_match = _SCP_REMOTE_RE.match(u)
+    if scp_match and not _WIN_PATH_RE.match(u):
+        host, path = scp_match.group(1), scp_match.group(2).lstrip("/")
+        return f"{host}/{path}".rstrip("/").lower()
+
     return u.lower()
 
 
@@ -79,7 +91,6 @@ def detect_project_context(cwd: str | Path | None = None) -> ProjectContext:
             root=root,
             project_hash=project_hash,
             branch=branch,
-            is_git=True,
         )
 
     identity = f"dir:{start.as_posix().lower()}"
@@ -88,5 +99,4 @@ def detect_project_context(cwd: str | Path | None = None) -> ProjectContext:
         root=start,
         project_hash=project_hash,
         branch="default",
-        is_git=False,
     )

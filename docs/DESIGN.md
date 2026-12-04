@@ -47,17 +47,18 @@ CREATE TABLE memories (
     id TEXT PRIMARY KEY,
     project_hash TEXT NOT NULL,
     branch TEXT NOT NULL,
-    category TEXT CHECK(category IN ('decision', 'bugfix', 'architecture', 'task_state', 'file_summary')),
-    summary TEXT NOT NULL,          -- Ultra-compact representation (< 100 tokens)
+    category TEXT NOT NULL CHECK(category IN ('decision', 'bugfix', 'architecture', 'task_state', 'file_summary')),
+    summary TEXT NOT NULL,          -- Ultra-compact representation (<= 100 tokens)
     raw_context TEXT,               -- Full details (fetched only on explicit drill-down)
     file_refs JSON,                 -- [{"path": "src/auth.py", "sha256": "a1b2..."}]
     token_cost INTEGER NOT NULL,
     access_count INTEGER DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- Fast keyword lookup without loading embeddings into memory
+-- Fast keyword lookup without loading embeddings into memory (kept in sync via triggers)
 CREATE VIRTUAL TABLE memories_fts USING fts5(
     id UNINDEXED,
     summary,
@@ -65,6 +66,9 @@ CREATE VIRTUAL TABLE memories_fts USING fts5(
     content='memories',
     content_rowid='rowid'
 );
+
+-- Supporting tables: memory_embeddings (BLOB + dim + model + optional vec0 memories_vec),
+-- artifact_cache (language:sha256 AST skeletons), and token_metrics (savings telemetry).
 ```
 
 ---
@@ -75,7 +79,7 @@ Keep tool schemas concise—every tool definition consumes system prompt tokens 
 
 | Tool Name | Purpose | Token-Saving Mechanism |
 | --- | --- | --- |
-| `memory_checkpoint` | Saves decisions, bug root causes, or task progress. | Enforces a strict `max_tokens` schema constraint on `summary`, deduplicates against existing entries via cosine similarity (`> 0.92`), and hashes linked files. |
+| `memory_checkpoint` | Saves decisions, bug root causes, or task progress. | Enforces a strict `max_tokens` (`<= 100`) cap on `summary`, deduplicates against existing entries via cosine similarity (`>= 0.92`), and hashes linked files. |
 | `memory_recall` | Queries past decisions or summaries before exploring code. | Accepts a `token_budget` parameter (e.g., `500` tokens). Returns ranked `summary` fields only, automatically flagging entries whose `file_refs` SHA-256 hashes no longer match disk. |
 | `memory_expand` | Fetches `raw_context` for a specific `memory_id`. | Prevents bulk-loading verbose stack traces or design docs unless Claude explicitly requests a single ID. |
 | `compact_artifact` | Compresses large file reads, test logs, or diffs before retention. | Strips function bodies via Tree-sitter (keeping signatures/types) or collapses repetitive stack traces/build logs into error summaries + line numbers. |

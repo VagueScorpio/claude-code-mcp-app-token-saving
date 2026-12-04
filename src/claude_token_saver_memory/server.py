@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -97,7 +98,8 @@ class MemoryService:
         cwd: str | None = None,
     ) -> dict[str, Any]:
         ctx, store = self._context_and_store(cwd)
-        target_branch = branch.strip() if branch and branch.strip() else ctx.branch
+        explicit_branch = bool(branch and branch.strip())
+        target_branch = branch.strip() if explicit_branch and branch else ctx.branch
         res = store.recall(
             project_hash=ctx.project_hash,
             branch=target_branch,
@@ -105,6 +107,7 @@ class MemoryService:
             query=query,
             token_budget=token_budget,
             category=category,
+            include_other_branches=not explicit_branch,
         )
         return {
             "branch": target_branch,
@@ -169,18 +172,25 @@ class MemoryService:
         if source_text is None:
             if not file_path:
                 return {"error": "Provide either 'content' or 'file_path'."}
-            resolved = resolve_project_path(file_path, ctx.root)
+            try:
+                resolved = resolve_project_path(file_path, ctx.root)
+                rel_path = normalize_rel_path(str(resolved), ctx.root)
+            except ValueError as exc:
+                return {"error": str(exc)}
             if not resolved.is_file():
                 return {"error": f"File not found: {resolved}"}
             source_text = resolved.read_text(encoding="utf-8", errors="replace")
-            rel_path = normalize_rel_path(str(resolved), ctx.root)
         elif file_path:
-            rel_path = normalize_rel_path(file_path, ctx.root)
+            try:
+                rel_path = normalize_rel_path(file_path, ctx.root)
+            except ValueError:
+                rel_path = None
 
+        hint_path = rel_path or (Path(file_path).name if file_path else None)
         res = compact_artifact_content(
             content=source_text,
             kind=kind,
-            file_path=rel_path or file_path,
+            file_path=hint_path,
             max_tokens=max_tokens,
             store=store,
         )
@@ -196,7 +206,7 @@ class MemoryService:
         }
 
         if save_summary and res.compacted_content:
-            label = rel_path or file_path or res.kind
+            label = hint_path or res.kind
             first_line = res.compacted_content.splitlines()[0][:120]
             cp = store.checkpoint(
                 project_hash=ctx.project_hash,
@@ -228,7 +238,7 @@ def create_server(
         file_refs: list[str] | None = None,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        """Save a concise (<100 tok) decision, bugfix, architecture note, task_state delta, or file_summary; hashes file_refs and deduplicates."""
+        """Save a concise (<=100 tok) decision, bugfix, architecture note, task_state delta, or file_summary; hashes file_refs and deduplicates."""
         return service.memory_checkpoint(
             category=category,
             summary=summary,

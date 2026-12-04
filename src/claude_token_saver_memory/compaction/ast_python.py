@@ -6,8 +6,6 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
-from claude_token_saver_memory.tokens import truncate_to_tokens
-
 SkeletonizerFn = Callable[[str], str]
 
 _LANGUAGE_BY_EXT: dict[str, str] = {
@@ -17,6 +15,17 @@ _LANGUAGE_BY_EXT: dict[str, str] = {
 }
 
 _SKELETONIZERS: dict[str, SkeletonizerFn] = {}
+_PYTHON_LANGUAGE: object | None = None
+
+
+def _get_python_language() -> object:
+    global _PYTHON_LANGUAGE
+    if _PYTHON_LANGUAGE is None:
+        import tree_sitter_python as tspython
+        from tree_sitter import Language
+
+        _PYTHON_LANGUAGE = Language(tspython.language())
+    return _PYTHON_LANGUAGE
 
 _GENERIC_DECL_RE = re.compile(
     r"^\s*(?:"
@@ -43,8 +52,14 @@ def detect_code_language(file_path: str | None = None, content: str = "") -> str
         if ext:
             return ext.lstrip(".")
     # Lightweight heuristic when file_path isn't supplied.
-    if re.search(r"^\s*(?:async\s+)?def\s+\w+\s*\(", content, re.MULTILINE) or re.search(
-        r"^\s*class\s+\w+.*:\s*$", content, re.MULTILINE
+    if (
+        re.search(r"^\s*(?:async\s+)?def\s+\w+\s*\(", content, re.MULTILINE)
+        or re.search(
+            r"^\s*class\s+[A-Za-z_]\w*(?:\s*\([^)]*\))?\s*:(?:\s*#.*)?$",
+            content,
+            re.MULTILINE,
+        )
+        or re.search(r"^\s*from\s+[A-Za-z_.][\w.]*\s+import\s+", content, re.MULTILINE)
     ):
         return "python"
     return "generic"
@@ -66,6 +81,36 @@ def _extract_docstring_node(block_node: object) -> object | None:
                 return child
         break
     return None
+
+
+_DOC_QUOTE_RE = re.compile(r"^([rRuUfFbB]{0,2})(\"\"\"|'''|\"|')")
+
+
+def _truncate_docstring(doc_text: str, max_chars: int) -> str:
+    """Truncate a long Python docstring while keeping matching valid quote delimiters."""
+    stripped = doc_text.strip()
+    if len(stripped) <= max_chars:
+        return stripped
+
+    m = _DOC_QUOTE_RE.match(stripped)
+    if not m:
+        return stripped.splitlines()[0][:max_chars].rstrip()
+
+    prefix, quote = m.group(1), m.group(2)
+    inner = stripped[len(prefix) + len(quote) :]
+    if inner.endswith(quote):
+        inner = inner[: -len(quote)]
+
+    lines = [ln.strip() for ln in inner.splitlines() if ln.strip()]
+    first_line = lines[0] if lines else ""
+    if len(quote) == 1 and quote in first_line:
+        first_line = first_line.split(quote, 1)[0]
+
+    budget = max(12, max_chars - len(prefix) - (2 * len(quote)) - 4)
+    if len(first_line) > budget:
+        first_line = first_line[:budget].rstrip()
+    first_line = first_line.rstrip(quote[0]).rstrip("\\")
+    return f"{prefix}{quote}{first_line} ...{quote}"
 
 
 def _indent_block(text: str, indent: str) -> str:
@@ -120,9 +165,7 @@ def _format_function(
     body_indent = indent + "    "
     doc_node = _extract_docstring_node(body_node)
     if doc_node is not None:
-        doc_text = _node_text(source_bytes, doc_node).strip()
-        if len(doc_text) > 220:
-            doc_text = doc_text.splitlines()[0].rstrip() + ' ..."""'
+        doc_text = _truncate_docstring(_node_text(source_bytes, doc_node), 220)
         out.append(f"{body_indent}{doc_text}")
     out.append(f"{body_indent}...")
     return out
@@ -153,9 +196,7 @@ def _format_class(
 
     for child in body_node.named_children:  # type: ignore[attr-defined]
         if doc_node is not None and child.start_byte == doc_node.start_byte:
-            doc_text = _node_text(source_bytes, child).strip()
-            if len(doc_text) > 220:
-                doc_text = doc_text.splitlines()[0].rstrip() + ' ..."""'
+            doc_text = _truncate_docstring(_node_text(source_bytes, child), 220)
             out.append(f"{member_indent}{doc_text}")
             added_members += 1
             continue
@@ -197,11 +238,10 @@ def _format_class(
 
 def skeletonize_python(content: str) -> str:
     """Strip Python implementation bodies using tree-sitter-python, keeping interfaces & docstrings."""
-    import tree_sitter_python as tspython
-    from tree_sitter import Language, Parser
+    from tree_sitter import Parser
 
     source_bytes = content.replace("\r\n", "\n").encode("utf-8")
-    parser = Parser(Language(tspython.language()))
+    parser = Parser(_get_python_language())  # type: ignore[arg-type]
     tree = parser.parse(source_bytes)
     root = tree.root_node
 
@@ -210,10 +250,7 @@ def skeletonize_python(content: str) -> str:
 
     for child in root.named_children:
         if module_doc is not None and child.start_byte == module_doc.start_byte:
-            doc_text = _node_text(source_bytes, child).strip()
-            if len(doc_text) > 260:
-                doc_text = doc_text.splitlines()[0].rstrip() + ' ..."""'
-            out.append(doc_text)
+            out.append(_truncate_docstring(_node_text(source_bytes, child), 260))
             continue
 
         ctype = child.type
@@ -276,12 +313,8 @@ def skeletonize_code(
     *,
     file_path: str | None = None,
     language: str | None = None,
-    max_tokens: int | None = None,
 ) -> tuple[str, str]:
     """Skeletonize source code; returns (compacted_text, detected_language)."""
     lang = (language or detect_code_language(file_path, content)).lower()
     fn = _SKELETONIZERS.get(lang, skeletonize_generic)
-    skeleton = fn(content)
-    if max_tokens is not None:
-        skeleton, _ = truncate_to_tokens(skeleton, max_tokens)
-    return skeleton, lang
+    return fn(content), lang

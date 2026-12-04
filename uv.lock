@@ -304,7 +304,7 @@ dependencies = [
     { name = "mcp" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "sqlite-vec" },
+    { name = "sqlite-vec", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32' or sys_platform == 'darwin'" },
     { name = "tree-sitter" },
     { name = "tree-sitter-python" },
 ]
@@ -321,7 +321,7 @@ requires-dist = [
     { name = "fastembed", specifier = ">=0.4.0" },
     { name = "mcp", specifier = ">=1.2.0,<2.0.0" },
     { name = "numpy", specifier = ">=1.26.0" },
-    { name = "sqlite-vec", specifier = ">=0.1.6" },
+    { name = "sqlite-vec", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32' or sys_platform == 'darwin'", specifier = ">=0.1.6" },
     { name = "tree-sitter", specifier = ">=0.23.0" },
     { name = "tree-sitter-python", specifier = ">=0.23.0" },
 ]

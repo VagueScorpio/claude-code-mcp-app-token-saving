@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from pathlib import Path
 
 from claude_token_saver_memory.config import EMBEDDING_DIM
 
 logger = logging.getLogger(__name__)
+_VEC_DIM_RE = re.compile(r"float\[(\d+)\]", re.IGNORECASE)
 
 CORE_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -112,20 +114,51 @@ def ensure_schema(
 ) -> bool:
     """Create tables, FTS5 triggers, and optional vec0 virtual table."""
     conn.executescript(CORE_SCHEMA_SQL)
-    if vec_enabled:
-        try:
-            conn.execute(
-                f"CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec USING vec0("
-                f"memory_id TEXT PRIMARY KEY, "
-                f"embedding float[{int(embedding_dim)}]"
-                f")"
-            )
-            conn.commit()
-            return True
-        except sqlite3.Error as exc:
-            logger.debug("Could not initialize memories_vec (%s); using numpy fallback.", exc)
-            return False
-    return False
+    if not vec_enabled:
+        return False
+
+    target_dim = int(embedding_dim)
+    try:
+        existing = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories_vec'"
+        ).fetchone()
+        if target_dim <= 0:
+            return existing is not None
+
+        recreated = False
+        if existing is not None:
+            match = _VEC_DIM_RE.search(str(existing["sql"] or ""))
+            existing_dim = int(match.group(1)) if match else None
+            if existing_dim != target_dim:
+                conn.execute("DROP TABLE IF EXISTS memories_vec")
+                recreated = True
+
+        conn.execute(
+            f"CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec USING vec0("
+            f"memory_id TEXT PRIMARY KEY, "
+            f"embedding float[{target_dim}]"
+            f")"
+        )
+        if recreated:
+            rows = conn.execute(
+                """
+                SELECT e.memory_id, e.embedding
+                FROM memory_embeddings e
+                JOIN memories m ON m.id = e.memory_id
+                WHERE m.is_active = 1 AND e.dim = ?
+                """,
+                (target_dim,),
+            ).fetchall()
+            for r in rows:
+                conn.execute(
+                    "INSERT INTO memories_vec (memory_id, embedding) VALUES (?, ?)",
+                    (r["memory_id"], r["embedding"]),
+                )
+        conn.commit()
+        return True
+    except sqlite3.Error as exc:
+        logger.debug("Could not initialize memories_vec (%s); using numpy fallback.", exc)
+        return False
 
 
 def open_connection(
@@ -140,12 +173,16 @@ def open_connection(
         timeout=busy_timeout_ms / 1000.0,
         isolation_level=None,  # explicit transactions for short locks on Windows
     )
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)};")
-    conn.execute("PRAGMA foreign_keys=ON;")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)};")
+        conn.execute("PRAGMA foreign_keys=ON;")
 
-    vec_loaded = try_load_sqlite_vec(conn)
-    vec_ready = ensure_schema(conn, vec_loaded, embedding_dim=embedding_dim)
-    return conn, vec_ready
+        vec_loaded = try_load_sqlite_vec(conn)
+        vec_ready = ensure_schema(conn, vec_loaded, embedding_dim=embedding_dim)
+        return conn, vec_ready
+    except BaseException:
+        conn.close()
+        raise

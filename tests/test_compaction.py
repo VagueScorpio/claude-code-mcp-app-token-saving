@@ -78,6 +78,24 @@ def test_python_ast_skeletonizer_keeps_signatures_and_caches(tmp_path: Path) -> 
     assert second.compacted_content == first.compacted_content
 
 
+def test_python_ast_docstring_truncation_preserves_valid_quotes() -> None:
+    import ast
+
+    tricky_py = (
+        '"""' + ("M" * 400) + '"""\n\n'
+        "class Service:\n"
+        "    '''First summary line.\n\n    " + ("D" * 350) + "'''\n"
+        "    def run(self) -> None:\n"
+        "        '" + ("S" * 350) + "'\n"
+        "        return None\n"
+    )
+    res = compact_artifact_content(content=tricky_py, kind="code", file_path="svc.py", max_tokens=600)
+    # Output must remain syntactically valid Python with matching delimiters and capped length
+    ast.parse(res.compacted_content)
+    assert "'''First summary line. ...'''" in res.compacted_content
+    assert len(res.compacted_content) < 650
+
+
 def test_log_folder_strips_ansi_folds_passes_and_deduplicates_errors() -> None:
     noisy_log = "\n".join(
         [
@@ -102,6 +120,30 @@ def test_log_folder_strips_ansi_folds_passes_and_deduplicates_errors() -> None:
     assert 'File "src/auth.py", line 18' in res.compacted_content
     assert "(x3)" in res.compacted_content
     assert "1 failed, 3 passed" in res.compacted_content
+
+
+def test_log_folder_preserves_python_offending_line_and_js_rust_frames() -> None:
+    py_and_js_log = "\n".join(
+        [
+            *[f"INFO verbose setup step {i}" for i in range(12)],
+            "Traceback (most recent call last):",
+            '  File "src/app.py", line 10, in main',
+            "    result = 1 / 0",
+            "           ~~^~~",
+            "ZeroDivisionError: division by zero",
+            "TypeError: Cannot read properties of undefined",
+            "    at verifySession (src/session.ts:42:13)",
+            "    at Object.<anonymous> (/app/node_modules/vitest/runner.js:10:5)",
+            "  --> src/lib.rs:27:9",
+            *[f"INFO post-crash step {i}" for i in range(8)],
+        ]
+    )
+    res = compact_artifact_content(content=py_and_js_log, kind="log", max_tokens=400)
+    out = res.compacted_content
+    assert '  File "src/app.py", line 10, in main\n    result = 1 / 0\n           ~~^~~\nZeroDivisionError' in out
+    assert "at verifySession (src/session.ts:42:13)" in out
+    assert "--> src/lib.rs:27:9" in out
+    assert "node_modules" not in out
 
 
 def test_diff_compactor_folds_lockfiles_and_keeps_code_hunks() -> None:
@@ -129,3 +171,29 @@ index 3333333..4444444 100644
     assert "folded lockfile/generated" in res.compacted_content
     assert "### src/auth.py" in res.compacted_content
     assert "+        if not token:" in res.compacted_content
+
+
+def test_artifact_cache_keys_by_language_and_txt_not_forced_to_log(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "cache_lang.db", embedder=NullEmbeddingProvider())
+    constants_py = "MAX_RETRIES = {\n    'read': 3,\n    'write': 5,\n}\n"
+
+    # Without file_path, constants-only snippet falls back to generic
+    generic_res = compact_artifact_content(content=constants_py, kind="code", store=store)
+    assert generic_res.language == "generic"
+
+    # Subsequent call WITH .py file_path must NOT hit the generic cache entry
+    py_res = compact_artifact_content(
+        content=constants_py,
+        kind="code",
+        file_path="constants.py",
+        store=store,
+    )
+    assert py_res.language == "python"
+    assert py_res.cache_hit is False
+    assert "MAX_RETRIES = ..." in py_res.compacted_content
+
+    # Plain requirements.txt must not be misclassified as a log
+    reqs = "mcp>=1.2.0\nnumpy>=1.26.0\nfastembed>=0.4.0\n"
+    req_res = compact_artifact_content(content=reqs, kind="auto", file_path="requirements.txt")
+    assert req_res.kind == "code"
+    assert req_res.compacted_content == reqs

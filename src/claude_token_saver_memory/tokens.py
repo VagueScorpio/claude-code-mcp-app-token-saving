@@ -30,14 +30,21 @@ def truncate_to_tokens(text: str, max_tokens: int, suffix: str = "...") -> tuple
     """
     if max_tokens <= 0:
         return "", bool(text)
-    if estimate_tokens(text) <= max_tokens:
+    char_upper = max(64, max_tokens * 10)
+    if len(text) <= char_upper and estimate_tokens(text) <= max_tokens:
         return text, False
 
-    suffix_tokens = estimate_tokens(suffix) if suffix else 0
+    suffix_use = suffix
+    suffix_tokens = estimate_tokens(suffix_use) if suffix_use else 0
+    if suffix_use and suffix_tokens >= max_tokens:
+        if suffix_tokens == max_tokens:
+            return suffix_use, True
+        suffix_use = ""
+        suffix_tokens = 0
     target = max(1, max_tokens - suffix_tokens)
 
-    # Binary search on character index for deterministic, fast slicing.
-    lo, hi = 0, len(text)
+    # Binary search bounded by mathematical max character span (len/3.8 * 0.45 > target for len > target * 8.45).
+    lo, hi = 0, min(len(text), max(64, target * 10))
     best = 0
     while lo <= hi:
         mid = (lo + hi) // 2
@@ -54,5 +61,8 @@ def truncate_to_tokens(text: str, max_tokens: int, suffix: str = "...") -> tuple
         if last_break > int(len(cut) * 0.75):
             cut = cut[:last_break].rstrip()
 
-    result = f"{cut}{suffix}" if suffix else cut
+    result = f"{cut}{suffix_use}" if suffix_use else cut
+    while cut and estimate_tokens(result) > max_tokens:
+        cut = cut[:-1].rstrip()
+        result = f"{cut}{suffix_use}" if suffix_use else cut
     return result, True

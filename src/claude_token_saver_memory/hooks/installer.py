@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +18,7 @@ CLAUDE_MD_END = "<!-- claude-token-saver-memory:end -->"
 CLAUDE_MD_SNIPPET = f"""{CLAUDE_MD_START}
 ## Local Working Memory (`claude-token-saver-memory`)
 - Before running broad codebase searches (`grep`/`find`) on an existing module, call `memory_recall` with a `400` token budget.
-- Whenever you resolve a non-obvious bug, finalize an architectural choice, or pause mid-task, call `memory_checkpoint` with a concise summary (<100 tokens) and affected `file_refs`.
+- Whenever you resolve a non-obvious bug, finalize an architectural choice, or pause mid-task, call `memory_checkpoint` with a concise summary (<=100 tokens) and affected `file_refs`.
 - Use `memory_expand` only for specific `memory_id`s you need full details from, and use `compact_artifact` to skeletonize large Python files or fold noisy test logs/diffs.
 {CLAUDE_MD_END}
 """
@@ -48,6 +51,43 @@ def _is_our_hook_entry(entry: Any) -> bool:
     return False
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Atomically write UTF-8 text via a sibling temporary file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(content)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if path.exists():
+            with contextlib.suppress(OSError):
+                shutil.copymode(path, tmp_path)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _backup_settings_file(target_settings: Path) -> Path | None:
+    """Create an atomic .json.bak copy of an already-validated settings file."""
+    if not target_settings.exists():
+        return None
+    backup_path = target_settings.with_suffix(".json.bak")
+    _atomic_write_text(backup_path, target_settings.read_text(encoding="utf-8"))
+    return backup_path
+
+
 def _load_json_file(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
@@ -71,15 +111,12 @@ def install_hooks(
     target_settings = settings_path or (Path.home() / ".claude" / "settings.json")
     target_settings.parent.mkdir(parents=True, exist_ok=True)
 
-    backup_path: Path | None = None
-    if target_settings.exists():
-        backup_path = target_settings.with_suffix(".json.bak")
-        shutil.copy2(target_settings, backup_path)
-
     data = _load_json_file(target_settings)
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise ValueError("'hooks' in settings.json must be a JSON object")
+
+    backup_path = _backup_settings_file(target_settings)
 
     session_cmd = resolve_cli_command(["hook", "session-start"])
     compact_cmd = resolve_cli_command(["hook", "pre-compact"])
@@ -102,7 +139,7 @@ def install_hooks(
         )
         hooks[event_name] = filtered
 
-    target_settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_text(target_settings, json.dumps(data, indent=2) + "\n")
 
     claude_md_updated = False
     target_md = claude_md_path or (Path.home() / ".claude" / "CLAUDE.md")
@@ -117,7 +154,7 @@ def install_hooks(
         else:
             sep = "\n\n" if existing_md.strip() else ""
             new_md = f"{existing_md.rstrip()}{sep}{CLAUDE_MD_SNIPPET.strip()}\n"
-        target_md.write_text(new_md, encoding="utf-8")
+        _atomic_write_text(target_md, new_md)
         claude_md_updated = True
 
     mcp_cmd = ["claude", "mcp", "add", "-s", "user", "claude-token-saver-memory", "--"]
@@ -130,13 +167,29 @@ def install_hooks(
     mcp_registered = False
     mcp_message = " ".join(f'"{c}"' if " " in c else c for c in mcp_cmd)
     if register_mcp:
-        try:
-            proc = subprocess.run(mcp_cmd, capture_output=True, text=True, check=False)
-            mcp_registered = proc.returncode == 0
-            if not mcp_registered:
-                mcp_message = f"Failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
-        except OSError as exc:
-            mcp_message = f"Could not invoke claude CLI: {exc}"
+        claude_bin = shutil.which("claude")
+        if not claude_bin:
+            mcp_message = f"Could not find 'claude' CLI on PATH. Run manually: {mcp_message}"
+        else:
+            exec_cmd = [claude_bin, *mcp_cmd[1:]]
+            try:
+                proc = subprocess.run(
+                    exec_cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=15,
+                    check=False,
+                )
+                mcp_registered = proc.returncode == 0
+                if not mcp_registered:
+                    detail = proc.stderr.strip() or proc.stdout.strip()
+                    mcp_message = f"Failed ({proc.returncode}): {detail}"
+            except subprocess.TimeoutExpired:
+                mcp_message = "Timed out after 15s invoking claude CLI"
+            except OSError as exc:
+                mcp_message = f"Could not invoke claude CLI: {exc}"
 
     return {
         "settings_path": str(target_settings),
@@ -154,12 +207,14 @@ def uninstall_hooks(settings_path: Path | None = None) -> dict[str, Any]:
     """Remove claude-token-saver-memory hooks from ~/.claude/settings.json."""
     target_settings = settings_path or (Path.home() / ".claude" / "settings.json")
     if not target_settings.exists():
-        return {"settings_path": str(target_settings), "removed": 0}
+        return {"settings_path": str(target_settings), "backup_path": None, "removed": 0}
 
     data = _load_json_file(target_settings)
     hooks = data.get("hooks")
     if not isinstance(hooks, dict):
-        return {"settings_path": str(target_settings), "removed": 0}
+        return {"settings_path": str(target_settings), "backup_path": None, "removed": 0}
+
+    backup_path = _backup_settings_file(target_settings)
 
     removed = 0
     for event_name in ("SessionStart", "PreCompact"):
@@ -169,5 +224,9 @@ def uninstall_hooks(settings_path: Path | None = None) -> dict[str, Any]:
             removed += len(entries) - len(kept)
             hooks[event_name] = kept
 
-    target_settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    return {"settings_path": str(target_settings), "removed": removed}
+    _atomic_write_text(target_settings, json.dumps(data, indent=2) + "\n")
+    return {
+        "settings_path": str(target_settings),
+        "backup_path": str(backup_path) if backup_path else None,
+        "removed": removed,
+    }

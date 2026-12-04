@@ -54,3 +54,46 @@ def test_four_tool_progressive_disclosure_workflow(temp_config, embedder, sample
     assert compacted["language"] == "python"
     assert "def verify_token(" in compacted["content"]
     assert "saved_memory_id" in compacted
+
+
+def test_compact_artifact_blocks_path_traversal(temp_config, embedder, sample_repo: Path) -> None:
+    _mcp, service = create_server(config=temp_config, embedder=embedder)
+    outside = sample_repo.parent / "outside_secret.py"
+    outside.write_text("SECRET = 'nope'\n", encoding="utf-8")
+
+    blocked_rel = service.compact_artifact(file_path="../outside_secret.py", cwd=str(sample_repo))
+    assert "error" in blocked_rel
+    assert "outside project root" in blocked_rel["error"]
+
+    blocked_abs = service.compact_artifact(file_path=str(outside), cwd=str(sample_repo))
+    assert "error" in blocked_abs
+    assert "outside project root" in blocked_abs["error"]
+
+
+def test_memory_recall_honors_explicit_branch_filter(
+    temp_config, embedder, sample_repo: Path
+) -> None:
+    _mcp, service = create_server(config=temp_config, embedder=embedder)
+    ctx, store = service._context_and_store(str(sample_repo))  # noqa: SLF001
+
+    store.checkpoint(
+        project_hash=ctx.project_hash,
+        branch="main",
+        project_root=ctx.root,
+        category="decision",
+        summary="Main branch database pooling config",
+    )
+    store.checkpoint(
+        project_hash=ctx.project_hash,
+        branch="feat/isolated",
+        project_root=ctx.root,
+        category="decision",
+        summary="Feature branch database pooling experiment",
+    )
+
+    filtered = service.memory_recall(
+        query="database pooling",
+        branch="feat/isolated",
+        cwd=str(sample_repo),
+    )
+    assert [m["branch"] for m in filtered["memories"]] == ["feat/isolated"]

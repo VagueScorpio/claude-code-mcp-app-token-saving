@@ -37,7 +37,6 @@ class CompactResult:
     compacted_tokens: int
     savings_pct: float
     cache_hit: bool
-    file_hash: str | None = None
 
 
 def detect_artifact_kind(content: str, file_path: str | None = None) -> str:
@@ -45,7 +44,7 @@ def detect_artifact_kind(content: str, file_path: str | None = None) -> str:
         low = file_path.lower()
         if low.endswith((".diff", ".patch")):
             return "diff"
-        if low.endswith((".log", ".out", ".txt")):
+        if low.endswith((".log", ".out")):
             return "log"
         for ext in _CODE_EXTS:
             if low.endswith(ext):
@@ -75,9 +74,11 @@ def compact_artifact_content(
     content_hash = compute_bytes_sha256(content.encode("utf-8", errors="replace"))
 
     if resolved_kind == "code":
+        language = detect_code_language(file_path, content)
+        cache_key = f"{language}:{content_hash}"
         if store is not None:
-            cached = store.get_cached_artifact(content_hash)
-            if cached is not None:
+            cached = store.get_cached_artifact(cache_key)
+            if cached is not None and cached.language == language:
                 text, _ = truncate_to_tokens(cached.compacted_content, max_tokens)
                 comp_tokens = estimate_tokens(text)
                 store.record_metric("compact_artifact_cache_hit", original_tokens, comp_tokens)
@@ -89,14 +90,12 @@ def compact_artifact_content(
                     compacted_tokens=comp_tokens,
                     savings_pct=_savings_pct(original_tokens, comp_tokens),
                     cache_hit=True,
-                    file_hash=content_hash,
                 )
 
-        language = detect_code_language(file_path, content)
         full_skeleton, lang = skeletonize_code(content, file_path=file_path, language=language)
         if store is not None:
             store.put_cached_artifact(
-                file_hash=content_hash,
+                file_hash=f"{lang}:{content_hash}",
                 file_path=file_path,
                 language=lang,
                 compacted_content=full_skeleton,
@@ -115,7 +114,6 @@ def compact_artifact_content(
             compacted_tokens=comp_tokens,
             savings_pct=_savings_pct(original_tokens, comp_tokens),
             cache_hit=False,
-            file_hash=content_hash,
         )
 
     if resolved_kind == "log":
@@ -131,7 +129,6 @@ def compact_artifact_content(
             compacted_tokens=comp_tokens,
             savings_pct=_savings_pct(original_tokens, comp_tokens),
             cache_hit=False,
-            file_hash=content_hash,
         )
 
     compacted_diff = compact_git_diff(content, max_tokens=max_tokens)
@@ -146,7 +143,6 @@ def compact_artifact_content(
         compacted_tokens=comp_tokens,
         savings_pct=_savings_pct(original_tokens, comp_tokens),
         cache_hit=False,
-        file_hash=content_hash,
     )
 
 
