@@ -800,33 +800,15 @@ class MemoryStore:
 
     def get_stats(self, project_hash: str | None = None) -> dict[str, Any]:
         with self._connect() as (conn, vec_ready):
-            if project_hash:
-                mem_count = conn.execute(
-                    "SELECT COUNT(*) FROM memories WHERE project_hash = ? AND is_active = 1",
-                    (project_hash,),
-                ).fetchone()[0]
-                by_cat = conn.execute(
-                    """
-                    SELECT category, COUNT(*) AS cnt
-                    FROM memories
-                    WHERE project_hash = ? AND is_active = 1
-                    GROUP BY category
-                    """,
-                    (project_hash,),
+            where = "is_active = 1 AND project_hash = ?" if project_hash else "is_active = 1"
+            params: tuple[Any, ...] = (project_hash,) if project_hash else ()
+            by_cat = {
+                str(r["category"]): int(r["cnt"])
+                for r in conn.execute(
+                    f"SELECT category, COUNT(*) AS cnt FROM memories WHERE {where} GROUP BY category",
+                    params,
                 ).fetchall()
-            else:
-                mem_count = conn.execute(
-                    "SELECT COUNT(*) FROM memories WHERE is_active = 1"
-                ).fetchone()[0]
-                by_cat = conn.execute(
-                    """
-                    SELECT category, COUNT(*) AS cnt
-                    FROM memories
-                    WHERE is_active = 1
-                    GROUP BY category
-                    """
-                ).fetchall()
-
+            }
             emb_count = conn.execute("SELECT COUNT(*) FROM memory_embeddings").fetchone()[0]
             cache_count = conn.execute("SELECT COUNT(*) FROM artifact_cache").fetchone()[0]
             metric_row = conn.execute(
@@ -844,8 +826,8 @@ class MemoryStore:
             return {
                 "db_path": str(self.db_path),
                 "sqlite_vec_enabled": vec_ready,
-                "active_memories": int(mem_count),
-                "by_category": {str(r["category"]): int(r["cnt"]) for r in by_cat},
+                "active_memories": sum(by_cat.values()),
+                "by_category": by_cat,
                 "embeddings_stored": int(emb_count),
                 "cached_artifacts": int(cache_count),
                 "metric_events": int(metric_row["events"]),
