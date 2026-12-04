@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-import struct
 import threading
+from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
@@ -28,51 +28,36 @@ class EmbeddingProvider(Protocol):
 
 def pack_vector(vec: np.ndarray) -> bytes:
     """Serialize a 1D float32 numpy array into little-endian bytes for SQLite/sqlite-vec."""
-    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
-    return struct.pack(f"<{arr.size}f", *arr.tolist())
+    return np.asarray(vec, dtype="<f4").reshape(-1).tobytes()
 
 
 def unpack_vector(blob: bytes) -> np.ndarray:
     """Deserialize little-endian float32 bytes back into a 1D numpy array."""
-    count = len(blob) // 4
-    if count == 0:
-        return np.zeros(0, dtype=np.float32)
-    return np.asarray(struct.unpack(f"<{count}f", blob), dtype=np.float32)
+    usable = (len(blob) // 4) * 4
+    return np.frombuffer(blob[:usable], dtype="<f4").astype(np.float32, copy=True)
 
 
 def normalize_vector(vec: np.ndarray) -> np.ndarray:
     """L2-normalize a float32 vector."""
     arr = np.asarray(vec, dtype=np.float32).reshape(-1)
     norm = float(np.linalg.norm(arr))
-    if norm > 0.0:
-        return arr / norm
-    return arr
+    return arr / norm if norm > 0.0 else arr
 
 
 def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     """Compute cosine similarity between two 1D float32 vectors."""
-    if a.size == 0 or b.size == 0 or a.size != b.size:
+    if a.size == 0 or a.size != b.size:
         return 0.0
     denom = float(np.linalg.norm(a) * np.linalg.norm(b))
-    if denom == 0.0:
-        return 0.0
-    return float(np.dot(a, b) / denom)
+    return float(np.dot(a, b) / denom) if denom > 0.0 else 0.0
 
 
+@dataclass
 class NullEmbeddingProvider:
     """No-op provider used when embeddings are explicitly disabled."""
 
-    def __init__(self, model_name: str = "disabled", dim: int = 0) -> None:
-        self._model_name = model_name
-        self._dim = dim
-
-    @property
-    def model_name(self) -> str:
-        return self._model_name
-
-    @property
-    def dim(self) -> int:
-        return self._dim
+    model_name: str = "disabled"
+    dim: int = 0
 
     def embed(self, text: str) -> np.ndarray | None:
         return None
@@ -119,10 +104,8 @@ class FastEmbedProvider:
             return self._model
 
         with self._lock:
-            if self._model is not None:
+            if self._model is not None or self._failed:
                 return self._model
-            if self._failed:
-                return None
             try:
                 from fastembed import TextEmbedding
 
