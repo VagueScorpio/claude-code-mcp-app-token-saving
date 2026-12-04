@@ -16,10 +16,10 @@ from claude_token_saver_memory.db.store import MemoryStore
 from claude_token_saver_memory.files import compute_bytes_sha256
 from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
-_CODE_EXTS = {
+_CODE_EXTS = (
     ".py", ".pyi", ".pyw", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
     ".cs", ".go", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".hpp", ".rb", ".php",
-}
+)
 _DIFF_RE = re.compile(r"(?:^diff --git |^@@ -\d+,\d+ \+\d+,\d+ @@)", re.MULTILINE)
 _LOG_RE = re.compile(
     r"(?:Traceback \(most recent call last\)|^=+\s*FAILURES\s*=+|\bPASSED\b|\bFAILED\b|"
@@ -46,9 +46,8 @@ def detect_artifact_kind(content: str, file_path: str | None = None) -> str:
             return "diff"
         if low.endswith((".log", ".out")):
             return "log"
-        for ext in _CODE_EXTS:
-            if low.endswith(ext):
-                return "code"
+        if low.endswith(_CODE_EXTS):
+            return "code"
 
     if _DIFF_RE.search(content):
         return "diff"
@@ -71,13 +70,13 @@ def compact_artifact_content(
         raise ValueError(f"Invalid kind '{kind}'. Expected 'auto', 'code', 'log', or 'diff'.")
 
     original_tokens = estimate_tokens(content)
-    content_hash = compute_bytes_sha256(content.encode("utf-8", errors="replace"))
+    lang: str | None = None
 
     if resolved_kind == "code":
+        content_hash = compute_bytes_sha256(content.encode("utf-8", errors="replace"))
         language = detect_code_language(file_path, content)
-        cache_key = f"{language}:{content_hash}"
         if store is not None:
-            cached = store.get_cached_artifact(cache_key)
+            cached = store.get_cached_artifact(f"{language}:{content_hash}")
             if cached is not None and cached.language == language:
                 text, _ = truncate_to_tokens(cached.compacted_content, max_tokens)
                 comp_tokens = estimate_tokens(text)
@@ -102,43 +101,19 @@ def compact_artifact_content(
                 original_tokens=original_tokens,
                 compacted_tokens=estimate_tokens(full_skeleton),
             )
-        trimmed, _ = truncate_to_tokens(full_skeleton, max_tokens)
-        comp_tokens = estimate_tokens(trimmed)
-        if store is not None:
-            store.record_metric("compact_artifact_code", original_tokens, comp_tokens)
-        return CompactResult(
-            kind="code",
-            language=lang,
-            compacted_content=trimmed,
-            original_tokens=original_tokens,
-            compacted_tokens=comp_tokens,
-            savings_pct=_savings_pct(original_tokens, comp_tokens),
-            cache_hit=False,
-        )
+        compacted, _ = truncate_to_tokens(full_skeleton, max_tokens)
+    elif resolved_kind == "log":
+        compacted = fold_log_output(content, max_tokens=max_tokens)
+    else:
+        compacted = compact_git_diff(content, max_tokens=max_tokens)
 
-    if resolved_kind == "log":
-        folded = fold_log_output(content, max_tokens=max_tokens)
-        comp_tokens = estimate_tokens(folded)
-        if store is not None:
-            store.record_metric("compact_artifact_log", original_tokens, comp_tokens)
-        return CompactResult(
-            kind="log",
-            language=None,
-            compacted_content=folded,
-            original_tokens=original_tokens,
-            compacted_tokens=comp_tokens,
-            savings_pct=_savings_pct(original_tokens, comp_tokens),
-            cache_hit=False,
-        )
-
-    compacted_diff = compact_git_diff(content, max_tokens=max_tokens)
-    comp_tokens = estimate_tokens(compacted_diff)
+    comp_tokens = estimate_tokens(compacted)
     if store is not None:
-        store.record_metric("compact_artifact_diff", original_tokens, comp_tokens)
+        store.record_metric(f"compact_artifact_{resolved_kind}", original_tokens, comp_tokens)
     return CompactResult(
-        kind="diff",
-        language=None,
-        compacted_content=compacted_diff,
+        kind=resolved_kind,
+        language=lang,
+        compacted_content=compacted,
         original_tokens=original_tokens,
         compacted_tokens=comp_tokens,
         savings_pct=_savings_pct(original_tokens, comp_tokens),
