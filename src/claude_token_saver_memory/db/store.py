@@ -83,7 +83,6 @@ class MemoryItem:
     category: str
     branch: str
     summary: str
-    token_cost: int
     staleness_flags: list[str] = field(default_factory=list)
     has_raw_context: bool = False
 
@@ -112,7 +111,6 @@ class ExpandResult:
 @dataclass
 class BootstrapResult:
     text: str
-    tokens_used: int
     has_content: bool
 
 
@@ -563,7 +561,6 @@ class MemoryStore:
                         category=str(row["category"]),
                         branch=str(row["branch"]),
                         summary=summary_text,
-                        token_cost=entry_tokens,
                         staleness_flags=flags,
                         has_raw_context=has_raw,
                     )
@@ -673,7 +670,7 @@ class MemoryStore:
             ).fetchall()
 
         if task_row is None and not recent_rows:
-            return BootstrapResult(text="", tokens_used=0, has_content=False)
+            return BootstrapResult(text="", has_content=False)
 
         safe_branch = html.escape(branch, quote=True)
         open_tag = f'<session-bootstrap branch="{safe_branch}">'
@@ -724,11 +721,7 @@ class MemoryStore:
                 if trimmed_inner
                 else f"{open_tag}\n{close_tag}"
             )
-        return BootstrapResult(
-            text=block,
-            tokens_used=estimate_tokens(block),
-            has_content=True,
-        )
+        return BootstrapResult(text=block, has_content=True)
 
     def get_cached_artifact(self, file_hash: str) -> CachedArtifact | None:
         with self._connect() as (conn, _):
