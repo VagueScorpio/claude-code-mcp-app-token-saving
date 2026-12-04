@@ -98,6 +98,10 @@ def _load_json_file(path: Path) -> dict[str, Any]:
     return data
 
 
+def _resolve_settings_path(settings_path: Path | None) -> Path:
+    return settings_path or (Path.home() / ".claude" / "settings.json")
+
+
 def install_hooks(
     *,
     settings_path: Path | None = None,
@@ -106,7 +110,7 @@ def install_hooks(
     register_mcp: bool = False,
 ) -> dict[str, Any]:
     """Idempotently merge SessionStart and PreCompact hooks into ~/.claude/settings.json."""
-    target_settings = settings_path or (Path.home() / ".claude" / "settings.json")
+    target_settings = _resolve_settings_path(settings_path)
     target_settings.parent.mkdir(parents=True, exist_ok=True)
 
     data = _load_json_file(target_settings)
@@ -187,26 +191,23 @@ def install_hooks(
 
 def uninstall_hooks(settings_path: Path | None = None) -> dict[str, Any]:
     """Remove claude-token-saver-memory hooks from ~/.claude/settings.json."""
-    target_settings = settings_path or (Path.home() / ".claude" / "settings.json")
-    if not target_settings.exists():
-        return {"settings_path": str(target_settings), "backup_path": None, "removed": 0}
-
-    data = _load_json_file(target_settings)
-    hooks = data.get("hooks")
-    if not isinstance(hooks, dict):
-        return {"settings_path": str(target_settings), "backup_path": None, "removed": 0}
-
-    backup_path = _backup_settings_file(target_settings)
-
+    target_settings = _resolve_settings_path(settings_path)
+    backup_path: Path | None = None
     removed = 0
-    for event_name in ("SessionStart", "PreCompact"):
-        entries = hooks.get(event_name)
-        if isinstance(entries, list):
-            kept = [e for e in entries if not _is_our_hook_entry(e)]
-            removed += len(entries) - len(kept)
-            hooks[event_name] = kept
 
-    _atomic_write_text(target_settings, json.dumps(data, indent=2) + "\n")
+    if target_settings.exists():
+        data = _load_json_file(target_settings)
+        hooks = data.get("hooks")
+        if isinstance(hooks, dict):
+            backup_path = _backup_settings_file(target_settings)
+            for event_name in ("SessionStart", "PreCompact"):
+                entries = hooks.get(event_name)
+                if isinstance(entries, list):
+                    kept = [e for e in entries if not _is_our_hook_entry(e)]
+                    removed += len(entries) - len(kept)
+                    hooks[event_name] = kept
+            _atomic_write_text(target_settings, json.dumps(data, indent=2) + "\n")
+
     return {
         "settings_path": str(target_settings),
         "backup_path": str(backup_path) if backup_path else None,

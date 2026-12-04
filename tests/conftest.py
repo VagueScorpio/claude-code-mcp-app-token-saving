@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -15,28 +16,21 @@ from claude_token_saver_memory.embeddings.provider import normalize_vector
 _WORD_RE = re.compile(r"[a-z0-9_]+")
 
 
+@dataclass
 class DeterministicEmbedder:
     """Fast deterministic 384-dim feature-hashing embedder for offline unit tests."""
 
-    def __init__(self, dim: int = 384) -> None:
-        self._dim = dim
-
-    @property
-    def model_name(self) -> str:
-        return "test-deterministic-384"
-
-    @property
-    def dim(self) -> int:
-        return self._dim
+    dim: int = 384
+    model_name: str = "test-deterministic-384"
 
     def embed(self, text: str) -> np.ndarray | None:
         tokens = _WORD_RE.findall(text.lower())
         if not tokens:
             return None
-        vec = np.zeros(self._dim, dtype=np.float32)
+        vec = np.zeros(self.dim, dtype=np.float32)
         for tok in tokens:
             digest = hashlib.blake2b(tok.encode("utf-8"), digest_size=8).digest()
-            idx = int.from_bytes(digest[:4], "little") % self._dim
+            idx = int.from_bytes(digest[:4], "little") % self.dim
             sign = 1.0 if (digest[4] & 1) else -1.0
             vec[idx] += sign
         return normalize_vector(vec)
