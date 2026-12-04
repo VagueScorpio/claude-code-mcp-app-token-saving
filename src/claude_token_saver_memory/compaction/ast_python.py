@@ -113,11 +113,6 @@ def _truncate_docstring(doc_text: str, max_chars: int) -> str:
     return f"{prefix}{quote}{first_line} ...{quote}"
 
 
-def _indent_block(text: str, indent: str) -> str:
-    lines = text.splitlines()
-    return "\n".join(f"{indent}{line}" if line.strip() else "" for line in lines)
-
-
 def _compact_assignment(text: str, max_chars: int = 140) -> str:
     single = text.strip()
     if len(single) <= max_chars and "\n" not in single:
@@ -143,7 +138,8 @@ def _format_function(
 
     body_node = fn_node.child_by_field_name("body")  # type: ignore[attr-defined]
     if body_node is None:
-        out.append(_indent_block(_node_text(source_bytes, fn_node).strip(), indent))
+        lines = _node_text(source_bytes, fn_node).strip().splitlines()
+        out.extend(f"{indent}{ln}" if ln.strip() else "" for ln in lines)
         return out
 
     # Slice from function start through the colon immediately preceding body.
@@ -171,6 +167,34 @@ def _format_function(
     return out
 
 
+def _format_stmt(source_bytes: bytes, child: object, indent: str) -> list[str]:
+    ctype = child.type  # type: ignore[attr-defined]
+    if ctype == "decorated_definition":
+        decs = [
+            _node_text(source_bytes, c)
+            for c in child.named_children  # type: ignore[attr-defined]
+            if c.type == "decorator"
+        ]
+        defn = child.child_by_field_name("definition")  # type: ignore[attr-defined]
+        if defn is not None:
+            if defn.type == "function_definition":
+                return _format_function(source_bytes, defn, indent, decs)
+            if defn.type == "class_definition":
+                return _format_class(source_bytes, defn, indent, decs)
+        return []
+    if ctype == "function_definition":
+        return _format_function(source_bytes, child, indent)
+    if ctype == "class_definition":
+        return _format_class(source_bytes, child, indent)
+    if ctype == "type_alias_statement":
+        return [f"{indent}{_compact_assignment(_node_text(source_bytes, child))}"]
+    if ctype == "expression_statement" and child.named_children:  # type: ignore[attr-defined]
+        inner = child.named_children[0]  # type: ignore[attr-defined]
+        if inner.type in {"assignment", "type_alias_statement"}:
+            return [f"{indent}{_compact_assignment(_node_text(source_bytes, inner))}"]
+    return []
+
+
 def _format_class(
     source_bytes: bytes,
     cls_node: object,
@@ -196,39 +220,12 @@ def _format_class(
 
     for child in body_node.named_children:  # type: ignore[attr-defined]
         if doc_node is not None and child.start_byte == doc_node.start_byte:
-            doc_text = _truncate_docstring(_node_text(source_bytes, child), 220)
-            out.append(f"{member_indent}{doc_text}")
+            out.append(f"{member_indent}{_truncate_docstring(_node_text(source_bytes, child), 220)}")
             added_members += 1
             continue
-
-        ctype = child.type
-        if ctype == "decorated_definition":
-            decs = [
-                _node_text(source_bytes, c)
-                for c in child.named_children
-                if c.type == "decorator"
-            ]
-            defn = child.child_by_field_name("definition")
-            if defn is not None:
-                if defn.type == "function_definition":
-                    out.extend(_format_function(source_bytes, defn, member_indent, decs))
-                    added_members += 1
-                elif defn.type == "class_definition":
-                    out.extend(_format_class(source_bytes, defn, member_indent, decs))
-                    added_members += 1
-        elif ctype == "function_definition":
-            out.extend(_format_function(source_bytes, child, member_indent))
-            added_members += 1
-        elif ctype == "class_definition":
-            out.extend(_format_class(source_bytes, child, member_indent))
-            added_members += 1
-        elif ctype == "expression_statement" and child.named_children:
-            inner = child.named_children[0]
-            if inner.type in {"assignment", "type_alias_statement"}:
-                out.append(f"{member_indent}{_compact_assignment(_node_text(source_bytes, inner))}")
-                added_members += 1
-        elif ctype == "type_alias_statement":
-            out.append(f"{member_indent}{_compact_assignment(_node_text(source_bytes, child))}")
+        formatted = _format_stmt(source_bytes, child, member_indent)
+        if formatted:
+            out.extend(formatted)
             added_members += 1
 
     if added_members == 0:
@@ -252,32 +249,10 @@ def skeletonize_python(content: str) -> str:
         if module_doc is not None and child.start_byte == module_doc.start_byte:
             out.append(_truncate_docstring(_node_text(source_bytes, child), 260))
             continue
-
-        ctype = child.type
-        if ctype in {"import_statement", "import_from_statement", "future_import_statement"}:
+        if child.type in {"import_statement", "import_from_statement", "future_import_statement"}:
             out.append(_node_text(source_bytes, child).strip())
-        elif ctype == "decorated_definition":
-            decs = [
-                _node_text(source_bytes, c)
-                for c in child.named_children
-                if c.type == "decorator"
-            ]
-            defn = child.child_by_field_name("definition")
-            if defn is not None:
-                if defn.type == "function_definition":
-                    out.extend(_format_function(source_bytes, defn, "", decs))
-                elif defn.type == "class_definition":
-                    out.extend(_format_class(source_bytes, defn, "", decs))
-        elif ctype == "function_definition":
-            out.extend(_format_function(source_bytes, child, ""))
-        elif ctype == "class_definition":
-            out.extend(_format_class(source_bytes, child, ""))
-        elif ctype == "type_alias_statement":
-            out.append(_compact_assignment(_node_text(source_bytes, child)))
-        elif ctype == "expression_statement" and child.named_children:
-            inner = child.named_children[0]
-            if inner.type == "assignment":
-                out.append(_compact_assignment(_node_text(source_bytes, inner)))
+        else:
+            out.extend(_format_stmt(source_bytes, child, ""))
 
     if not out:
         return skeletonize_generic(content)
