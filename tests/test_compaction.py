@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from claude_token_saver_memory.compaction.router import compact_artifact_content
@@ -79,8 +80,6 @@ def test_python_ast_skeletonizer_keeps_signatures_and_caches(tmp_path: Path) -> 
 
 
 def test_python_ast_docstring_truncation_preserves_valid_quotes() -> None:
-    import ast
-
     tricky_py = (
         '"""' + ("M" * 400) + '"""\n\n'
         "class Service:\n"

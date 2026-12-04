@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
+import numpy as np
+import pytest
+
+from claude_token_saver_memory.db import schema as schema_mod
 from claude_token_saver_memory.db.store import MemoryStore, build_fts_query
 from claude_token_saver_memory.embeddings.provider import NullEmbeddingProvider
+from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
 
 def test_fts_query_sanitizes_punctuation_and_operators() -> None:
@@ -161,8 +167,6 @@ def test_recall_works_cleanly_when_embeddings_disabled(tmp_path: Path, sample_re
 def test_numpy_vector_fallback_when_sqlite_vec_unavailable(
     monkeypatch, tmp_path: Path, sample_repo: Path, embedder
 ) -> None:
-    from claude_token_saver_memory.db import schema as schema_mod
-
     monkeypatch.setattr(schema_mod, "try_load_sqlite_vec", lambda _conn: False)
     store = MemoryStore(tmp_path / "fallback.db", embedder=embedder)
     store.checkpoint(
@@ -188,8 +192,6 @@ def test_numpy_vector_fallback_when_sqlite_vec_unavailable(
 def test_filtered_recall_not_starved_by_other_categories_or_retired_task_state(
     tmp_path: Path, sample_repo: Path
 ) -> None:
-    import numpy as np
-
     class ControlledEmbedder:
         model_name = "controlled-v1"
         dim = 4
@@ -262,8 +264,6 @@ def test_filtered_recall_not_starved_by_other_categories_or_retired_task_state(
 def test_null_provider_does_not_freeze_vec_dim_and_model_switch_is_isolated(
     tmp_path: Path, sample_repo: Path
 ) -> None:
-    import numpy as np
-
     class CustomDimEmbedder:
         def __init__(self, model_name: str, dim: int, vec: list[float]) -> None:
             self.model_name = model_name
@@ -313,12 +313,6 @@ def test_null_provider_does_not_freeze_vec_dim_and_model_switch_is_isolated(
 
 
 def test_open_connection_closes_handle_on_init_failure(monkeypatch, tmp_path: Path) -> None:
-    import sqlite3
-
-    import pytest
-
-    from claude_token_saver_memory.db import schema as schema_mod
-
     closed = {"called": False}
     real_connect = sqlite3.connect
 
@@ -349,8 +343,6 @@ def test_open_connection_closes_handle_on_init_failure(monkeypatch, tmp_path: Pa
 def test_bootstrap_escapes_branch_and_tiny_truncate_respects_max_tokens(
     tmp_path: Path, sample_repo: Path
 ) -> None:
-    from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
-
     short, was_trunc = truncate_to_tokens("hello world foo bar", max_tokens=1, suffix="...")
     assert was_trunc is True
     assert estimate_tokens(short) <= 1

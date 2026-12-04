@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import json
+import subprocess as sp
 from pathlib import Path
 
 import pytest
 
+from claude_token_saver_memory.cli import main
+from claude_token_saver_memory.hooks import installer as inst_mod
 from claude_token_saver_memory.hooks.installer import (
     CLAUDE_MD_START,
     install_hooks,
     uninstall_hooks,
 )
-from claude_token_saver_memory.hooks.pre_compact import handle_pre_compact
+from claude_token_saver_memory.hooks.pre_compact import (
+    extract_transcript_delta,
+    handle_pre_compact,
+)
 from claude_token_saver_memory.hooks.session_start import handle_session_start
 from claude_token_saver_memory.tokens import estimate_tokens
 
@@ -158,10 +164,6 @@ def test_installer_does_not_clobber_backup_on_corrupt_settings(tmp_path: Path) -
 def test_installer_register_mcp_resolves_windows_cmd_utf8_and_timeout(
     monkeypatch, tmp_path: Path
 ) -> None:
-    import subprocess as sp
-
-    from claude_token_saver_memory.hooks import installer as inst_mod
-
     settings_path = tmp_path / "settings.json"
     captured: dict[str, object] = {}
 
@@ -195,8 +197,6 @@ def test_installer_register_mcp_resolves_windows_cmd_utf8_and_timeout(
 
 
 def test_pre_compact_ignores_user_questions_and_seeks_tail(sample_repo: Path, tmp_path: Path) -> None:
-    from claude_token_saver_memory.hooks.pre_compact import extract_transcript_delta
-
     transcript = tmp_path / "large.jsonl"
     lines: list[str] = []
     # Pad > 120 KB before the last 50 lines so multi-chunk backward seek is exercised
@@ -238,8 +238,6 @@ def test_pre_compact_ignores_user_questions_and_seeks_tail(sample_repo: Path, tm
 
 
 def test_cli_doctor_and_status_smoke(monkeypatch, tmp_path: Path, sample_repo: Path, capsys) -> None:
-    from claude_token_saver_memory.cli import main
-
     monkeypatch.setenv("CLAUDE_MEMORY_DIR", str(tmp_path / "mem"))
     assert main(["doctor"]) == 0
     doc_out = json.loads(capsys.readouterr().out)

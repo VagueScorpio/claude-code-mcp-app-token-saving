@@ -14,6 +14,7 @@ from claude_token_saver_memory.files import (
     normalize_rel_path,
     resolve_project_path,
 )
+from claude_token_saver_memory.project import _normalize_remote_url
 
 
 def test_crlf_and_lf_text_produce_identical_sha256() -> None:
@@ -77,8 +78,6 @@ def test_path_traversal_and_external_paths_rejected(tmp_path: Path) -> None:
 
 
 def test_remote_url_normalization_matches_across_https_tokens_ssh_and_ports() -> None:
-    from claude_token_saver_memory.project import _normalize_remote_url
-
     expected = "github.com/vaguescorpio/repo"
     variants = [
         "https://github.com/VagueScorpio/Repo.git",
