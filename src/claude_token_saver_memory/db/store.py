@@ -20,6 +20,7 @@ from claude_token_saver_memory.config import (
     DEFAULT_EXPAND_MAX_TOKENS,
     DEFAULT_RECALL_BUDGET,
     DEFAULT_SUMMARY_MAX_TOKENS,
+    MAX_EXPAND_MAX_TOKENS,
     MAX_RECALL_BUDGET,
     SESSION_BOOTSTRAP_MAX_TOKENS,
     TASK_STATE_MAX_TOKENS,
@@ -42,7 +43,13 @@ from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 VALID_CATEGORIES = ("decision", "bugfix", "architecture", "task_state", "file_summary")
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+_BOOTSTRAP_TAG_RE = re.compile(r"</?session-bootstrap\b", re.IGNORECASE)
 _RRF_K = 60.0
+
+
+def _sanitize_bootstrap_text(text: str) -> str:
+    """Neutralize embedded <session-bootstrap> tags so body text cannot close the XML envelope."""
+    return _BOOTSTRAP_TAG_RE.sub(lambda m: f"&lt;{m.group(0)[1:]}", text)
 
 
 def build_fts_query(query: str) -> str:
@@ -126,8 +133,10 @@ def _write_tx(conn: sqlite3.Connection) -> Iterator[None]:
     try:
         yield
         conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
+    except BaseException:
+        if conn.in_transaction:
+            with suppress(sqlite3.Error):
+                conn.execute("ROLLBACK")
         raise
 
 
@@ -609,14 +618,25 @@ class MemoryStore:
         memory_id: str,
         project_root: Path,
         max_tokens: int = DEFAULT_EXPAND_MAX_TOKENS,
+        project_hash: str | None = None,
     ) -> ExpandResult | None:
         with self._connect() as (conn, _):
-            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            if project_hash is not None:
+                row = conn.execute(
+                    "SELECT * FROM memories WHERE id = ? AND project_hash = ? AND is_active = 1",
+                    (memory_id, project_hash),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM memories WHERE id = ? AND is_active = 1",
+                    (memory_id,),
+                ).fetchone()
             if row is None:
                 return None
 
             raw_full = str(row["raw_context"] or "")
-            raw_text, raw_truncated = truncate_to_tokens(raw_full, max(50, int(max_tokens)))
+            bounded_tokens = max(50, min(int(max_tokens), MAX_EXPAND_MAX_TOKENS))
+            raw_text, raw_truncated = truncate_to_tokens(raw_full, bounded_tokens)
             file_refs = _parse_file_refs(row["file_refs"])
             statuses = check_file_refs_staleness(file_refs, project_root)
 
@@ -680,7 +700,7 @@ class MemoryStore:
 
         if task_row is not None:
             task_summary, _ = truncate_to_tokens(str(task_row["summary"]), TASK_STATE_MAX_TOKENS)
-            lines.append(f"Active Task ({task_row['id']}): {task_summary}")
+            lines.append(f"Active Task ({task_row['id']}): {_sanitize_bootstrap_text(task_summary)}")
             statuses = check_file_refs_staleness(_parse_file_refs(task_row["file_refs"]), project_root)
             stale_warnings.extend(format_staleness_flags(statuses))
 
@@ -690,10 +710,11 @@ class MemoryStore:
         decision_lines: list[str] = []
         for row in recent_rows:
             statuses = check_file_refs_staleness(_parse_file_refs(row["file_refs"]), project_root)
-            flags = format_staleness_flags(statuses)
+            flags = [_sanitize_bootstrap_text(f) for f in format_staleness_flags(statuses)]
             stale_warnings.extend(flags)
             tag = f" {' '.join(flags)}" if flags else ""
-            entry = f"- [{row['category']}|{row['id']}] {row['summary']}{tag}"
+            safe_summary = _sanitize_bootstrap_text(str(row["summary"]))
+            entry = f"- [{row['category']}|{row['id']}] {safe_summary}{tag}"
             cost = estimate_tokens(entry)
             if cost <= remaining:
                 decision_lines.append(entry)
@@ -703,7 +724,7 @@ class MemoryStore:
             lines.append("Recent Memory:")
             lines.extend(decision_lines)
 
-        unique_stale = list(dict.fromkeys(stale_warnings))
+        unique_stale = [_sanitize_bootstrap_text(w) for w in dict.fromkeys(stale_warnings)]
         if unique_stale and remaining > 12:
             warn_line = f"Stale Warnings: {' '.join(unique_stale[:4])}"
             if estimate_tokens(warn_line) <= remaining:

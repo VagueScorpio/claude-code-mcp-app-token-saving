@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -32,7 +33,12 @@ def _cli_argv(subargs: list[str]) -> list[str]:
 
 
 def _quote_args(args: list[str]) -> str:
-    return " ".join(f'"{a}"' if " " in a else a for a in args)
+    for a in args:
+        if any(ch in a for ch in ("\n", "\r", "\x00")):
+            raise ValueError(f"Refusing to quote argument containing control character: {a!r}")
+    if os.name == "nt":
+        return subprocess.list2cmdline(args)
+    return " ".join(shlex.quote(a) for a in args)
 
 
 def resolve_cli_command(subargs: list[str]) -> str:
@@ -138,9 +144,15 @@ def install_hooks(
     if update_claude_md:
         target_md.parent.mkdir(parents=True, exist_ok=True)
         existing_md = target_md.read_text(encoding="utf-8") if target_md.exists() else ""
-        if CLAUDE_MD_START in existing_md and CLAUDE_MD_END in existing_md:
-            before = existing_md.split(CLAUDE_MD_START, 1)[0].rstrip()
-            after = existing_md.split(CLAUDE_MD_END, 1)[1].lstrip()
+        start_idx = existing_md.find(CLAUDE_MD_START)
+        end_idx = (
+            existing_md.find(CLAUDE_MD_END, start_idx + len(CLAUDE_MD_START))
+            if start_idx != -1
+            else -1
+        )
+        if start_idx != -1 and end_idx != -1:
+            before = existing_md[:start_idx].rstrip()
+            after = existing_md[end_idx + len(CLAUDE_MD_END) :].lstrip()
             pieces = [p for p in (before, CLAUDE_MD_SNIPPET.strip(), after) if p]
             new_md = "\n\n".join(pieces) + "\n"
         else:

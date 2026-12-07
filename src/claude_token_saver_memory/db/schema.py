@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -161,6 +162,14 @@ def ensure_schema(
         return False
 
 
+def _restrict_posix_mode(path: Path, mode: int) -> None:
+    if os.name != "nt" and path.exists():
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass
+
+
 def open_connection(
     db_path: Path,
     busy_timeout_ms: int = 5000,
@@ -168,6 +177,7 @@ def open_connection(
 ) -> tuple[sqlite3.Connection, bool]:
     """Open a WAL-mode SQLite connection configured for cross-platform safety."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    _restrict_posix_mode(db_path.parent, 0o700)
     conn = sqlite3.connect(
         str(db_path),
         timeout=busy_timeout_ms / 1000.0,
@@ -182,6 +192,9 @@ def open_connection(
 
         vec_loaded = try_load_sqlite_vec(conn)
         vec_ready = ensure_schema(conn, vec_loaded, embedding_dim=embedding_dim)
+        _restrict_posix_mode(db_path, 0o600)
+        _restrict_posix_mode(Path(f"{db_path}-wal"), 0o600)
+        _restrict_posix_mode(Path(f"{db_path}-shm"), 0o600)
         return conn, vec_ready
     except BaseException:
         conn.close()

@@ -167,7 +167,10 @@ def _format_function(
     return out
 
 
-def _format_stmt(source_bytes: bytes, child: object, indent: str) -> list[str]:
+MAX_AST_DEPTH = 32
+
+
+def _format_stmt(source_bytes: bytes, child: object, indent: str, depth: int = 0) -> list[str]:
     ctype = child.type  # type: ignore[attr-defined]
     if ctype == "decorated_definition":
         decs = [
@@ -180,12 +183,12 @@ def _format_stmt(source_bytes: bytes, child: object, indent: str) -> list[str]:
             if defn.type == "function_definition":
                 return _format_function(source_bytes, defn, indent, decs)
             if defn.type == "class_definition":
-                return _format_class(source_bytes, defn, indent, decs)
+                return _format_class(source_bytes, defn, indent, decs, depth=depth)
         return []
     if ctype == "function_definition":
         return _format_function(source_bytes, child, indent)
     if ctype == "class_definition":
-        return _format_class(source_bytes, child, indent)
+        return _format_class(source_bytes, child, indent, depth=depth)
     if ctype == "type_alias_statement":
         return [f"{indent}{_compact_assignment(_node_text(source_bytes, child))}"]
     if ctype == "expression_statement" and child.named_children:  # type: ignore[attr-defined]
@@ -200,6 +203,7 @@ def _format_class(
     cls_node: object,
     indent: str,
     decorators: list[str] | None = None,
+    depth: int = 0,
 ) -> list[str]:
     out: list[str] = []
     for dec in decorators or []:
@@ -215,6 +219,10 @@ def _format_class(
     out.append(f"{indent}{header}")
 
     member_indent = indent + "    "
+    if depth >= MAX_AST_DEPTH:
+        out.append(f"{member_indent}...")
+        return out
+
     doc_node = _extract_docstring_node(body_node)
     added_members = 0
 
@@ -223,7 +231,7 @@ def _format_class(
             out.append(f"{member_indent}{_truncate_docstring(_node_text(source_bytes, child), 220)}")
             added_members += 1
             continue
-        formatted = _format_stmt(source_bytes, child, member_indent)
+        formatted = _format_stmt(source_bytes, child, member_indent, depth=depth + 1)
         if formatted:
             out.extend(formatted)
             added_members += 1
@@ -237,7 +245,7 @@ def skeletonize_python(content: str) -> str:
     """Strip Python implementation bodies using tree-sitter-python, keeping interfaces & docstrings."""
     from tree_sitter import Parser
 
-    source_bytes = content.replace("\r\n", "\n").encode("utf-8")
+    source_bytes = content.replace("\r\n", "\n").encode("utf-8", errors="replace")
     parser = Parser(_get_python_language())  # type: ignore[arg-type]
     tree = parser.parse(source_bytes)
     root = tree.root_node

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -66,21 +67,38 @@ def _normalize_remote_url(url: str) -> str:
 
 def detect_project_context(cwd: str | Path | None = None) -> ProjectContext:
     """Detect Git repository root, stable project hash, and active branch."""
-    start = Path(cwd).expanduser().resolve() if cwd else Path.cwd().resolve()
+    if cwd is not None:
+        raw_cwd = str(cwd)
+        if "\x00" in raw_cwd:
+            raise ValueError("cwd must not contain null bytes.")
+        start = Path(raw_cwd).expanduser().resolve()
+        if not start.exists():
+            raise ValueError(f"cwd does not exist: {raw_cwd}")
+    else:
+        start = Path.cwd().resolve()
     if start.is_file():
         start = start.parent
-    if not start.exists():
-        start = Path.cwd().resolve()
 
     top = _run_git(["rev-parse", "--show-toplevel"], start)
     if top:
         root = Path(top).resolve()
         remote = _run_git(["config", "--get", "remote.origin.url"], root)
-        identity = (
-            f"remote:{_normalize_remote_url(remote)}"
-            if remote
-            else f"path:{root.as_posix().lower()}"
-        )
+        share_by_remote = os.environ.get("CLAUDE_MEMORY_SHARE_BY_REMOTE", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        norm_root = root.as_posix().lower()
+        if remote:
+            norm_remote = _normalize_remote_url(remote)
+            identity = (
+                f"remote:{norm_remote}"
+                if share_by_remote
+                else f"remote:{norm_remote}|path:{norm_root}"
+            )
+        else:
+            identity = f"path:{norm_root}"
         branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], root)
         if not branch or branch == "HEAD":
             sha = _run_git(["rev-parse", "--short", "HEAD"], root)

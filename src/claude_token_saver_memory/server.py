@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,6 +29,7 @@ from claude_token_saver_memory.project import ProjectContext, detect_project_con
 
 CategoryLiteral = Literal["decision", "bugfix", "architecture", "task_state", "file_summary"]
 ArtifactKindLiteral = Literal["auto", "code", "log", "diff"]
+MAX_COMPACT_FILE_BYTES = 5 * 1024 * 1024
 
 
 class MemoryService:
@@ -39,6 +41,7 @@ class MemoryService:
         embedder: EmbeddingProvider | None = None,
     ) -> None:
         self.config = config or Config.from_env()
+        self._bound_root: Path | None = None
         if embedder is not None:
             self.embedder = embedder
         elif self.config.disable_embeddings:
@@ -46,8 +49,21 @@ class MemoryService:
         else:
             self.embedder = FastEmbedProvider(model_name=self.config.embed_model)
 
+    def _allowed_roots_for(self, ctx_root: Path) -> tuple[Path, ...]:
+        if self.config.allowed_roots is not None:
+            return self.config.allowed_roots
+        if self._bound_root is None:
+            self._bound_root = ctx_root.resolve()
+        return (self._bound_root,)
+
+    def _is_path_allowed(self, target: Path, allowed_roots: tuple[Path, ...]) -> bool:
+        resolved = target.resolve()
+        return any(resolved.is_relative_to(root) for root in allowed_roots)
+
     def _context_and_store(self, cwd: str | None) -> tuple[ProjectContext, MemoryStore]:
         ctx = detect_project_context(cwd)
+        if self.config.allowed_roots is None and self._bound_root is None:
+            self._bound_root = ctx.root.resolve()
         store = MemoryStore(
             db_path=self.config.db_path_for(ctx.project_hash),
             embedder=self.embedder,
@@ -139,6 +155,7 @@ class MemoryService:
             memory_id=memory_id,
             project_root=ctx.root,
             max_tokens=max_tokens,
+            project_hash=ctx.project_hash,
         )
         if res is None:
             return {"error": f"Memory '{memory_id}' not found in current project store."}
@@ -172,13 +189,29 @@ class MemoryService:
         if source_text is None:
             if not file_path:
                 return {"error": "Provide either 'content' or 'file_path'."}
+            allowed_roots = self._allowed_roots_for(ctx.root)
             try:
                 resolved = resolve_project_path(file_path, ctx.root)
                 rel_path = normalize_rel_path(str(resolved), ctx.root)
             except ValueError as exc:
                 return {"error": str(exc)}
+            if not self._is_path_allowed(resolved, allowed_roots):
+                return {
+                    "error": f"Path '{file_path}' resolves outside allowed workspace root(s)."
+                }
             if not resolved.is_file():
                 return {"error": f"File not found: {resolved}"}
+            try:
+                file_size = resolved.stat().st_size
+            except OSError as exc:
+                return {"error": f"Could not stat file: {exc}"}
+            if file_size > MAX_COMPACT_FILE_BYTES:
+                return {
+                    "error": (
+                        f"File exceeds {MAX_COMPACT_FILE_BYTES // (1024 * 1024)} MiB "
+                        f"compaction limit ({file_size} bytes)."
+                    )
+                }
             source_text = resolved.read_text(encoding="utf-8", errors="replace")
         elif file_path:
             try:
@@ -259,5 +292,8 @@ def run_stdio_server(config: Config | None = None) -> None:
         stream=sys.stderr,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-    mcp, _ = create_server(config=config)
+    cfg = config or Config.from_env()
+    if cfg.allowed_roots is None:
+        cfg = replace(cfg, allowed_roots=(detect_project_context(None).root.resolve(),))
+    mcp, _ = create_server(config=cfg)
     mcp.run(transport="stdio")

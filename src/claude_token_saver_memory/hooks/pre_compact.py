@@ -183,6 +183,8 @@ def handle_pre_compact(
         summary_parts.append(f"Blocker: {delta['errors'][-1][:80]}")
     if not summary_parts and delta["notes"]:
         summary_parts.append(delta["notes"][-1])
+    if not summary_parts:
+        return {"status": "skipped", "reason": "no extractable state in transcript"}
 
     summary, _ = truncate_to_tokens(" | ".join(summary_parts), 95)
     structured_raw = json.dumps(

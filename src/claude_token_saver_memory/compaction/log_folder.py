@@ -24,9 +24,9 @@ _INTERNAL_FRAME_RE = re.compile(
 _PY_FILE_FRAME_RE = re.compile(r'^\s*File ".*", line \d+')
 _STACK_FRAME_RE = re.compile(
     r"(?:"
-    r'^\s*File ".*", line \d+|'
-    r"^\s*at\s+(?:.+?\s+\([^()]+:\d+:\d+\)|[^()\s]+:\d+:\d+)|"
-    r"^\s*at\s+.+?\s+in\s+.+:line\s+\d+|"
+    r'^\s*File "[^"\r\n]{1,512}", line \d+|'
+    r"^\s*at\s+(?:[^\r\n()]{1,200}\s+\([^()\r\n]{1,300}:\d+:\d+\)|[^()\s]{1,300}:\d+:\d+)|"
+    r"^\s*at\s+\S[^\r\n]{0,200}?\s+in\s+[^\r\n:]{1,260}:line\s+\d+|"
     r"^\s*(?:\d+:\s+\S+|at\s+\S+\.rs:\d+|-->\s+\S+:\d+:\d+)|"
     r"^\s*\S+\.go:\d+(?:\s+\+0x[0-9a-fA-F]+)?\s*$"
     r")"
@@ -96,7 +96,7 @@ def fold_log_output(content: str, max_tokens: int = 600) -> str:
 
         is_high = bool(
             is_frame_followup
-            or _STACK_FRAME_RE.search(line)
+            or (len(line) <= 1024 and _STACK_FRAME_RE.search(line))
             or _ERROR_LINE_RE.search(line)
             or _SUMMARY_LINE_RE.search(line)
         )

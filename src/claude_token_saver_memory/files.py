@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import os
 import re
@@ -10,6 +11,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+MAX_HASH_FILE_BYTES = 50 * 1024 * 1024
+_HASH_CHUNK_BYTES = 65536
 
 
 def resolve_project_path(path_str: str, project_root: Path) -> Path:
@@ -60,12 +63,60 @@ def compute_bytes_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def compute_file_sha256(file_path: Path) -> str | None:
-    """Return normalized SHA-256 hex digest for a file, or None if missing/unreadable."""
+def _hash_stream_raw(fh: Any) -> str:
+    hasher = hashlib.sha256()
+    while chunk := fh.read(_HASH_CHUNK_BYTES):
+        hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def compute_file_sha256(
+    file_path: Path,
+    max_bytes: int = MAX_HASH_FILE_BYTES,
+) -> str | None:
+    """Return normalized SHA-256 hex digest for a file via streaming, or None if missing/oversized."""
     try:
         if not file_path.is_file():
             return None
-        return compute_bytes_sha256(file_path.read_bytes())
+        if file_path.stat().st_size > max_bytes:
+            return None
+        with file_path.open("rb") as fh:
+            head = fh.read(8192)
+            fh.seek(0)
+            if b"\x00" in head:
+                return _hash_stream_raw(fh)
+
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            hasher = hashlib.sha256()
+            pending_cr = False
+            try:
+                while chunk := fh.read(_HASH_CHUNK_BYTES):
+                    text = decoder.decode(chunk, final=False)
+                    if not text:
+                        continue
+                    if pending_cr:
+                        if text.startswith("\n"):
+                            text = text[1:]
+                        pending_cr = False
+                    if text.endswith("\r"):
+                        pending_cr = True
+                        text = text[:-1]
+                        norm = text.replace("\r\n", "\n").replace("\r", "\n") + "\n"
+                    else:
+                        norm = text.replace("\r\n", "\n").replace("\r", "\n")
+                    if norm:
+                        hasher.update(norm.encode("utf-8"))
+                tail = decoder.decode(b"", final=True)
+                if tail:
+                    if pending_cr and tail.startswith("\n"):
+                        tail = tail[1:]
+                    norm = tail.replace("\r\n", "\n").replace("\r", "\n")
+                    if norm:
+                        hasher.update(norm.encode("utf-8"))
+                return hasher.hexdigest()
+            except UnicodeDecodeError:
+                fh.seek(0)
+                return _hash_stream_raw(fh)
     except OSError:
         return None
 

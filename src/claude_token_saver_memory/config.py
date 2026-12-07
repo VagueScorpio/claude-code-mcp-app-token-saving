@@ -16,10 +16,12 @@ DEFAULT_SUMMARY_MAX_TOKENS = 100
 DEFAULT_RECALL_BUDGET = 500
 MAX_RECALL_BUDGET = 2000
 DEFAULT_EXPAND_MAX_TOKENS = 1500
+MAX_EXPAND_MAX_TOKENS = 8000
 DEFAULT_COMPACT_MAX_TOKENS = 600
 SESSION_BOOTSTRAP_MAX_TOKENS = 300
 TASK_STATE_MAX_TOKENS = 150
 DEDUP_COSINE_THRESHOLD = 0.92
+MAX_HOOK_STDIN_BYTES = 2 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,7 @@ class Config:
     disable_embeddings: bool
     sqlite_busy_timeout_ms: int = 5000
     dedup_threshold: float = DEDUP_COSINE_THRESHOLD
+    allowed_roots: tuple[Path, ...] | None = None
 
     @classmethod
     def from_env(cls) -> Config:
@@ -47,15 +50,32 @@ class Config:
         disable_flag = os.environ.get("CLAUDE_MEMORY_DISABLE_EMBEDDINGS", "").strip().lower()
         disable_embeddings = disable_flag in {"1", "true", "yes", "on"}
 
+        raw_roots = os.environ.get("CLAUDE_MEMORY_ALLOWED_ROOTS", "").strip()
+        allowed_roots: tuple[Path, ...] | None = None
+        if raw_roots:
+            parsed = [
+                Path(p.strip()).expanduser().resolve()
+                for p in raw_roots.split(os.pathsep)
+                if p.strip()
+            ]
+            if parsed:
+                allowed_roots = tuple(parsed)
+
         return cls(
             memory_dir=memory_dir,
             embed_model=embed_model,
             disable_embeddings=disable_embeddings,
+            allowed_roots=allowed_roots,
         )
 
     def db_path_for(self, project_hash: str, *, create_dir: bool = True) -> Path:
         if create_dir:
             self.memory_dir.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                try:
+                    os.chmod(self.memory_dir, 0o700)
+                except OSError:
+                    pass
         return self.memory_dir / f"{project_hash}.db"
 
 
@@ -70,10 +90,15 @@ def configure_utf8_stdio() -> None:
                 pass
 
 
-def read_hook_stdin_json() -> dict[str, Any]:
-    """Configure UTF-8 stdio and parse an optional JSON object from non-TTY stdin."""
+def read_hook_stdin_json(max_bytes: int = MAX_HOOK_STDIN_BYTES) -> dict[str, Any]:
+    """Configure UTF-8 stdio and parse a size-bounded JSON object from non-TTY stdin."""
     configure_utf8_stdio()
-    raw = sys.stdin.read().strip() if not sys.stdin.isatty() else ""
+    if sys.stdin.isatty():
+        return {}
+    raw = sys.stdin.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        return {}
+    raw = raw.strip()
     if not raw:
         return {}
     try:
