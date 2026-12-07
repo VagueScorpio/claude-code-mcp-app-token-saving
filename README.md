@@ -2,7 +2,7 @@
 
 Cross-platform (**Windows & Linux**) local Model Context Protocol (MCP) server that gives Claude Code a **structured, query-on-demand working memory** backed by SQLite FTS5 + `sqlite-vec`, local ONNX embeddings (`BAAI/bge-small-en-v1.5` via `fastembed`), Tree-sitter Python AST skeletonization, log/diff compaction, and automated `SessionStart` / `PreCompact` hooks.
 
-See [docs/DESIGN.md](docs/DESIGN.md) for the full architecture and data model.
+See [docs/USER_MANUAL.md](docs/USER_MANUAL.md) for the complete user manual and [docs/DESIGN.md](docs/DESIGN.md) for the architecture and data model.
 
 ---
 
