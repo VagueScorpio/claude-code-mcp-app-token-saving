@@ -236,6 +236,7 @@ or returns the command to run manually.
 | `hook session-start` / `hook pre-compact` | Hook entry points (section 10). |
 | `install [--claude-md] [--register-mcp] [--uninstall] [--settings-path P] [--claude-md-path P]` | Set up Claude Code. |
 | `status [--cwd DIR]` | Project root, hash, branch, DB path, counts by category, embeddings, cache entries, estimated tokens saved. |
+| `prune [--days 30] [--dry-run] [--cwd DIR]` | Delete retired memories (and their embeddings/vectors) and cache rows older than N days; replace old metric rows with one summed row per event_type (totals preserved); VACUUM. Never touches active memories. |
 | `doctor [--warmup]` | Check FTS5, sqlite-vec, tree-sitter Python and TypeScript grammars, fastembed; `--warmup` downloads/loads the model. |
 
 Every entry point forces UTF-8 on stdin/stdout/stderr (Windows consoles default to cp1252).

@@ -68,6 +68,20 @@ How:
     generic outline and are cut by the token budget (same as before).
 
 
+1d. New `prune` command
+What:
+  - `claude-token-saver-memory prune [--days 30] [--dry-run] [--cwd DIR]`, backed by
+    MemoryStore.prune(). Deletes retired memories (is_active = 0) with their embeddings/vectors and
+    artifact-cache rows older than N days; replaces old token_metrics rows with one summed row per
+    event_type; then VACUUMs. Active memories are never touched. `--dry-run` only counts.
+  - 3 new tests (tests/test_prune.py). README, USER_MANUAL, BLUEPRINT, CLAUDE.md updated.
+Why:
+  - Retired task_state rows and metric rows were kept forever, so databases only ever grew.
+How:
+  - One write transaction for the deletes, then VACUUM on a fresh connection (it cannot run inside
+    a transaction). Folding metrics keeps `estimated_tokens_saved` in `status` unchanged.
+
+
 2. UNRELEASED — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 -------------------------------------------------------
 What:

@@ -50,6 +50,22 @@ def _cmd_status(cwd: str | None) -> int:
     return _print_json({**stats, **base})
 
 
+def _cmd_prune(cwd: str | None, days: int, dry_run: bool) -> int:
+    cfg = Config.from_env()
+    ctx = detect_project_context(cwd)
+    db_path = cfg.db_path_for(ctx.project_hash, create_dir=False)
+    base: dict[str, Any] = {"project_root": str(ctx.root), "db_path": str(db_path)}
+    if not db_path.exists():
+        return _print_json({**base, "db_exists": False})
+    if days < 0:
+        print("error: --days must be 0 or more", file=sys.stderr)
+        return 2
+    store = MemoryStore(db_path=db_path, embedder=NullEmbeddingProvider())
+    before = db_path.stat().st_size
+    result = store.prune(older_than_days=days, dry_run=dry_run)
+    return _print_json({**base, **result, "db_bytes_before": before, "db_bytes_after": db_path.stat().st_size})
+
+
 def _cmd_doctor(warmup: bool) -> int:
     cfg = Config.from_env()
     report: dict[str, Any] = {
@@ -124,6 +140,14 @@ def build_parser() -> argparse.ArgumentParser:
     stat_p = sub.add_parser("status", help="Show memory DB stats & estimated token savings.")
     stat_p.add_argument("--cwd", type=str, default=None)
 
+    prune_p = sub.add_parser(
+        "prune",
+        help="Delete retired memories and old cache rows; fold old metrics (keeps totals).",
+    )
+    prune_p.add_argument("--cwd", type=str, default=None)
+    prune_p.add_argument("--days", type=int, default=30, help="Only touch rows older than this.")
+    prune_p.add_argument("--dry-run", action="store_true", help="Show counts; change nothing.")
+
     doc_p = sub.add_parser("doctor", help="Verify SQLite FTS5, sqlite-vec, tree-sitter (Python, TS/JS), and ONNX.")
     doc_p.add_argument("--warmup", action="store_true", help="Pre-download and warm up the ONNX model.")
 
@@ -156,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.command == "status":
         return _cmd_status(args.cwd)
+    if args.command == "prune":
+        return _cmd_prune(args.cwd, args.days, args.dry_run)
     if args.command == "doctor":
         return _cmd_doctor(args.warmup)
     return 1

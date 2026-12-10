@@ -172,6 +172,7 @@ Invoked as `claude-token-saver-memory <command> [options]` or `python -m claude_
 | `install` | Installs/updates hooks, optional `CLAUDE.md` block, and optional MCP registration (or removes hooks with `--uninstall`). | Formatted JSON (`stdout`) |
 | `status` | Reports active memories, cache counts, and estimated tokens saved for a repo. | Formatted JSON (`stdout`) |
 | `doctor` | Checks FTS5, `sqlite-vec`, `tree-sitter-python`, `tree-sitter-typescript`, `fastembed`, `git`, and `claude`. | Formatted JSON (`stdout`) |
+| `prune` | Deletes retired memories and old cache rows, folds old savings records into totals, then shrinks the DB (`--days`, `--dry-run`, `--cwd`). | Formatted JSON (`stdout`) |
 
 ### B. MCP Tool Interface (Used by Claude Code)
 When `serve` runs, `FastMCP` registers exactly four concise tools:
@@ -363,7 +364,15 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
 - **Purpose:** Prints JSON statistics for the repository at `--cwd` (or current directory): `project_root`, `project_hash`, `branch`, `db_exists`, `db_path`, and (when the DB exists) `sqlite_vec_enabled`, `active_memories`, `by_category`, `embeddings_stored`, `cached_artifacts`, `metric_events`, and `estimated_tokens_saved`.
 
 ### `claude-token-saver-memory doctor [--warmup]`
-- **Purpose:** Prints a JSON diagnostic report verifying `version`, `platform`, `python`, `memory_dir`, `embed_model`, `git_available`, `claude_cli_available`, `sqlite_fts5`, `sqlite_vec`, `tree_sitter_python`, `fastembed_installed`, and (with `--warmup`) `fastembed_warmup`.
+- **Purpose:** Prints a JSON diagnostic report verifying `version`, `platform`, `python`, `memory_dir`, `embed_model`, `git_available`, `claude_cli_available`, `sqlite_fts5`, `sqlite_vec`, `tree_sitter_python`, `tree_sitter_typescript`, `fastembed_installed`, and (with `--warmup`) `fastembed_warmup`.
+
+### `claude-token-saver-memory prune [--days N] [--dry-run] [--cwd <DIR>]`
+- **Purpose:** Housekeeping for one repository's memory database (since v0.2.0). Think of it as emptying the recycle bin: it only removes things already thrown away.
+- **What it removes** (rows older than `--days`, default `30`): retired memories (`is_active = 0`, for example task states replaced by newer ones) with their embeddings, and outline-cache entries (they are rebuilt on demand).
+- **What it keeps:** every active memory. Old savings records are folded into one summed row per event type, so `status` still shows the same `estimated_tokens_saved`.
+- **After deleting**, it runs SQLite `VACUUM` so the file really shrinks.
+- **Output:** JSON with `dry_run`, `older_than_days`, `retired_memories_deleted`, `cached_artifacts_deleted`, `metric_rows_folded`, `db_bytes_before`, `db_bytes_after` (or `db_exists: false`).
+- **Tip:** run with `--dry-run` first; it only counts and changes nothing.
 
 ---
 
@@ -614,6 +623,7 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 | Install hooks + `CLAUDE.md` + MCP | `claude-token-saver-memory install --claude-md --register-mcp` |
 | Uninstall hooks | `claude-token-saver-memory install --uninstall` |
 | Check repo memory stats & savings | `claude-token-saver-memory status [--cwd <DIR>]` |
+| Clean up old retired memories (preview first) | `claude-token-saver-memory prune --dry-run` then `prune` |
 | Run MCP server (used by Claude Code) | `claude-token-saver-memory serve` |
 
 ### Essential MCP Tools

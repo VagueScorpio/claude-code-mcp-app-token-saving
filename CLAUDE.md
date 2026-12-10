@@ -23,6 +23,7 @@ uv run pytest                             # 46 tests, ~2 s, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
+uv run claude-token-saver-memory prune --dry-run   # what cleanup would remove
 ```
 
 CI (`.github/workflows/ci.yml`): Windows + Ubuntu, Python 3.11, 3.12 and 3.13 â€” ruff, pytest, doctor.
@@ -31,7 +32,7 @@ CI (`.github/workflows/ci.yml`): Windows + Ubuntu, Python 3.11, 3.12 and 3.13 â€
 
 ```
 src/claude_token_saver_memory/
-  cli.py            argparse entry: serve | hook session-start|pre-compact | install | status | doctor
+  cli.py            argparse entry: serve | hook session-start|pre-compact | install | status | prune | doctor
   server.py         FastMCP app; MemoryService holds the 4 tools; path confinement for compact_artifact
   config.py         Config.from_env(), all numeric limits (token caps, budgets), UTF-8 stdio, hook stdin reader
   project.py        git root / branch / project_hash (sha256 of remote+path, first 16 hex)

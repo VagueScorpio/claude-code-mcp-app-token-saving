@@ -802,6 +802,84 @@ class MemoryStore:
                 (event_type, int(original_tokens), int(returned_tokens)),
             )
 
+    def prune(self, *, older_than_days: int = 30, dry_run: bool = False) -> dict[str, Any]:
+        """Delete retired memories and stale cache rows; fold old metrics into per-event totals.
+
+        Active memories are never touched. Metric totals (and so `estimated_tokens_saved`) are
+        preserved: old rows are replaced by one summed row per event_type.
+        """
+        days = int(older_than_days)
+        if days < 0:
+            raise ValueError("older_than_days must be >= 0")
+        cutoff = f"-{days} days"
+        with self._connect(write=not dry_run) as (conn, vec_ready):
+            retired_ids = [
+                str(r["id"])
+                for r in conn.execute(
+                    "SELECT id FROM memories WHERE is_active = 0 AND updated_at < datetime('now', ?)",
+                    (cutoff,),
+                ).fetchall()
+            ]
+            cache_count = conn.execute(
+                "SELECT COUNT(*) FROM artifact_cache WHERE created_at < datetime('now', ?)",
+                (cutoff,),
+            ).fetchone()[0]
+            metric_groups = conn.execute(
+                """
+                SELECT event_type, COUNT(*) AS n,
+                       SUM(original_tokens) AS orig, SUM(returned_tokens) AS ret
+                FROM token_metrics WHERE created_at < datetime('now', ?)
+                GROUP BY event_type
+                """,
+                (cutoff,),
+            ).fetchall()
+            folded = sum(int(g["n"]) - 1 for g in metric_groups)
+
+            if not dry_run:
+                if retired_ids:
+                    placeholders = ",".join("?" for _ in retired_ids)
+                    if vec_ready:
+                        with suppress(sqlite3.Error):
+                            conn.execute(
+                                f"DELETE FROM memories_vec WHERE memory_id IN ({placeholders})",
+                                retired_ids,
+                            )
+                    conn.execute(
+                        f"DELETE FROM memory_embeddings WHERE memory_id IN ({placeholders})",
+                        retired_ids,
+                    )
+                    conn.execute(f"DELETE FROM memories WHERE id IN ({placeholders})", retired_ids)
+                conn.execute(
+                    "DELETE FROM artifact_cache WHERE created_at < datetime('now', ?)", (cutoff,)
+                )
+                if folded > 0:
+                    conn.execute(
+                        "DELETE FROM token_metrics WHERE created_at < datetime('now', ?)", (cutoff,)
+                    )
+                    conn.executemany(
+                        """
+                        INSERT INTO token_metrics
+                            (event_type, original_tokens, returned_tokens, created_at)
+                        VALUES (?, ?, ?, datetime('now', ?))
+                        """,
+                        [
+                            (g["event_type"], int(g["orig"]), int(g["ret"]), cutoff)
+                            for g in metric_groups
+                        ],
+                    )
+
+        if not dry_run and (retired_ids or cache_count or folded > 0):
+            with self._connect() as (conn, _), suppress(sqlite3.Error):
+                conn.execute("VACUUM")  # shrink the file; must run outside a transaction
+
+        return {
+            "dry_run": dry_run,
+            "older_than_days": days,
+            "retired_memories_deleted": len(retired_ids),
+            "cached_artifacts_deleted": int(cache_count),
+            "metric_rows_folded": folded,
+        }
+
     def get_stats(self, project_hash: str | None = None) -> dict[str, Any]:
         with self._connect() as (conn, vec_ready):
             where = "is_active = 1 AND project_hash = ?" if project_hash else "is_active = 1"
