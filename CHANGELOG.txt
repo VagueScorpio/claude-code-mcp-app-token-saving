@@ -21,9 +21,14 @@ What:
   - Added docs/BLUEPRINT.md (rebuild/extend prompt for Claude Code).
   - Added docs/HANDOFF.md (takeover notes: current state, open issues, next steps).
   - Added this CHANGELOG.txt.
+  - Added .claude/settings.json (project permissions): pre-approves routine commands
+    (uv sync, pytest, ruff, doctor, status, uv lock, git status/diff/log); denies
+    `claude-token-saver-memory install` (it edits the real ~/.claude/settings.json) and reading .env files.
 Why:
   - The project was built with Gemini Antigravity and is moving to Claude Code. These files give
     Claude Code the context, rules, and recipes it needs to keep working safely.
+  - The permissions file cuts approval prompts for safe, read-only or test commands while keeping
+    the one command that changes user config behind a manual step.
 How:
   - Read every source, test, and doc file; ran `uv sync --group dev`, `ruff check`, `pytest`
     (46 passed), and `doctor` (all checks true) on Linux / Python 3.13 to confirm the commands.

@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(uv sync:*)",
+      "Bash(uv run pytest:*)",
+      "Bash(uv run ruff check:*)",
+      "Bash(uv run ruff format:*)",
+      "Bash(uv run claude-token-saver-memory doctor:*)",
+      "Bash(uv run claude-token-saver-memory status:*)",
+      "Bash(uv run claude-token-saver-memory --version)",
+      "Bash(uv lock:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "deny": [
+      "Bash(uv run claude-token-saver-memory install:*)",
+      "Read(./.env)",
+      "Read(./.env.*)"
+    ]
+  }
+}
