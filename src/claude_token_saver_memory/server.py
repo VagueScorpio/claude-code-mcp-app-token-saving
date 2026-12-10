@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import logging
+import sqlite3
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from mcp.server.fastmcp import FastMCP
 
@@ -18,6 +21,7 @@ from claude_token_saver_memory.config import (
     Config,
     configure_utf8_stdio,
 )
+from claude_token_saver_memory.db.schema import SchemaVersionError
 from claude_token_saver_memory.db.store import MemoryStore
 from claude_token_saver_memory.embeddings.provider import (
     EmbeddingProvider,
@@ -30,6 +34,22 @@ from claude_token_saver_memory.project import ProjectContext, detect_project_con
 CategoryLiteral = Literal["decision", "bugfix", "architecture", "task_state", "file_summary"]
 ArtifactKindLiteral = Literal["auto", "code", "log", "diff"]
 MAX_COMPACT_FILE_BYTES = 5 * 1024 * 1024
+
+# Expected failures (bad input, unreadable file, locked/newer database) come back as
+# {"error": ...} so Claude gets a readable message instead of a raw exception.
+_TOOL_ERRORS = (ValueError, OSError, sqlite3.Error, SchemaVersionError)
+_F = TypeVar("_F", bound=Callable[..., dict[str, Any]])
+
+
+def _errors_as_dict(fn: _F) -> _F:
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return fn(*args, **kwargs)
+        except _TOOL_ERRORS as exc:
+            return {"error": str(exc)}
+
+    return wrapper  # type: ignore[return-value]
 
 
 class MemoryService:
@@ -61,11 +81,25 @@ class MemoryService:
         return any(resolved.is_relative_to(root) for root in allowed_roots)
 
     def _context_and_store(self, cwd: str | None) -> tuple[ProjectContext, MemoryStore]:
-        """Resolve the project for cwd; raise ValueError if cwd is invalid or outside allowed roots."""
+        """Resolve the project for cwd; raise ValueError if cwd is invalid or outside allowed roots.
+
+        The allowed-root check runs before git is invoked in `cwd`, and an outside path gets the
+        same error whether or not it exists.
+        """
+        outside = ValueError(f"cwd '{cwd}' resolves outside allowed workspace root(s).")
+        start: Path | None = None
+        if cwd:
+            if "\x00" in cwd:
+                raise ValueError("cwd must not contain null bytes.")
+            start = Path(cwd).expanduser().resolve()
+            known_roots = self.config.allowed_roots or (
+                (self._bound_root,) if self._bound_root is not None else None
+            )
+            if known_roots is not None and not self._is_path_allowed(start, known_roots):
+                raise outside
         ctx = detect_project_context(cwd)
-        start = Path(cwd).expanduser().resolve() if cwd else ctx.root
-        if not self._is_path_allowed(start, self._allowed_roots_for(ctx.root)):
-            raise ValueError(f"cwd '{cwd}' resolves outside allowed workspace root(s).")
+        if not self._is_path_allowed(start or ctx.root, self._allowed_roots_for(ctx.root)):
+            raise outside
         store = MemoryStore(
             db_path=self.config.db_path_for(ctx.project_hash),
             embedder=self.embedder,
@@ -74,6 +108,7 @@ class MemoryService:
         )
         return ctx, store
 
+    @_errors_as_dict
     def memory_checkpoint(
         self,
         category: CategoryLiteral,
@@ -82,10 +117,7 @@ class MemoryService:
         file_refs: list[str] | None = None,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        try:
-            ctx, store = self._context_and_store(cwd)
-        except ValueError as exc:
-            return {"error": str(exc)}
+        ctx, store = self._context_and_store(cwd)
         res = store.checkpoint(
             project_hash=ctx.project_hash,
             branch=ctx.branch,
@@ -110,6 +142,7 @@ class MemoryService:
             out["similarity"] = res.similarity
         return out
 
+    @_errors_as_dict
     def memory_recall(
         self,
         query: str,
@@ -118,10 +151,7 @@ class MemoryService:
         branch: str | None = None,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        try:
-            ctx, store = self._context_and_store(cwd)
-        except ValueError as exc:
-            return {"error": str(exc)}
+        ctx, store = self._context_and_store(cwd)
         explicit_branch = bool(branch and branch.strip())
         target_branch = branch.strip() if explicit_branch and branch else ctx.branch
         res = store.recall(
@@ -152,16 +182,14 @@ class MemoryService:
             ],
         }
 
+    @_errors_as_dict
     def memory_expand(
         self,
         memory_id: str,
         max_tokens: int = DEFAULT_EXPAND_MAX_TOKENS,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        try:
-            ctx, store = self._context_and_store(cwd)
-        except ValueError as exc:
-            return {"error": str(exc)}
+        ctx, store = self._context_and_store(cwd)
         res = store.expand(
             memory_id=memory_id,
             project_root=ctx.root,
@@ -184,6 +212,7 @@ class MemoryService:
             "updated_at": res.updated_at,
         }
 
+    @_errors_as_dict
     def compact_artifact(
         self,
         content: str | None = None,
@@ -193,10 +222,7 @@ class MemoryService:
         save_summary: bool = False,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        try:
-            ctx, store = self._context_and_store(cwd)
-        except ValueError as exc:
-            return {"error": str(exc)}
+        ctx, store = self._context_and_store(cwd)
         rel_path: str | None = None
         source_text = content
 
@@ -204,21 +230,15 @@ class MemoryService:
             if not file_path:
                 return {"error": "Provide either 'content' or 'file_path'."}
             allowed_roots = self._allowed_roots_for(ctx.root)
-            try:
-                resolved = resolve_project_path(file_path, ctx.root)
-                rel_path = normalize_rel_path(str(resolved), ctx.root)
-            except ValueError as exc:
-                return {"error": str(exc)}
+            resolved = resolve_project_path(file_path, ctx.root)
+            rel_path = normalize_rel_path(str(resolved), ctx.root)
             if not self._is_path_allowed(resolved, allowed_roots):
                 return {
                     "error": f"Path '{file_path}' resolves outside allowed workspace root(s)."
                 }
             if not resolved.is_file():
                 return {"error": f"File not found: {resolved}"}
-            try:
-                file_size = resolved.stat().st_size
-            except OSError as exc:
-                return {"error": f"Could not stat file: {exc}"}
+            file_size = resolved.stat().st_size
             if file_size > MAX_COMPACT_FILE_BYTES:
                 return {
                     "error": (

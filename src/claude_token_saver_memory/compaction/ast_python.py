@@ -6,6 +6,9 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
+from claude_token_saver_memory.config import GENERIC_FALLBACK_MAX_TOKENS
+from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
+
 SkeletonizerFn = Callable[[str], str]
 
 _LANGUAGE_BY_EXT: dict[str, str] = {
@@ -168,10 +171,54 @@ def _format_function(
 
 
 MAX_AST_DEPTH = 32
+_IMPORT_TYPES = {"import_statement", "import_from_statement", "future_import_statement"}
+_COMPOUND_TYPES = {"if_statement", "try_statement", "with_statement"}
+_CLAUSE_TYPES = {"elif_clause", "else_clause", "except_clause", "except_group_clause", "finally_clause"}
+
+
+def _first_block(node: object) -> object | None:
+    return next((c for c in node.named_children if c.type == "block"), None)  # type: ignore[attr-defined]
+
+
+def _format_compound(source_bytes: bytes, node: object, indent: str, depth: int) -> list[str]:
+    """Keep `if`/`try`/`with` blocks that contain definitions or imports, e.g.
+    `if TYPE_CHECKING:` or `try: import ujson as json / except ImportError: ...`.
+    Every clause header is kept (with `...` for clauses that have nothing to show) so the
+    skeleton stays valid Python. Blocks with nothing to show are dropped entirely."""
+    if depth >= MAX_AST_DEPTH:
+        return []
+    clauses = [node] + [c for c in node.named_children if c.type in _CLAUSE_TYPES]  # type: ignore[attr-defined]
+    rendered: list[tuple[str, list[str]]] = []
+    inner_indent = indent + "    "
+    for clause in clauses:
+        block = _first_block(clause)
+        if block is None:
+            return []
+        header = " ".join(
+            source_bytes[clause.start_byte : block.start_byte]  # type: ignore[attr-defined]
+            .decode("utf-8", errors="replace")
+            .split()
+        )
+        body: list[str] = []
+        for c in block.named_children:  # type: ignore[attr-defined]
+            if c.type in _IMPORT_TYPES:
+                body.append(f"{inner_indent}{_node_text(source_bytes, c).strip()}")
+            else:
+                body.extend(_format_stmt(source_bytes, c, inner_indent, depth + 1))
+        rendered.append((header, body))
+    if not any(body for _, body in rendered):
+        return []
+    out: list[str] = []
+    for header, body in rendered:
+        out.append(f"{indent}{header}")
+        out.extend(body or [f"{inner_indent}..."])
+    return out
 
 
 def _format_stmt(source_bytes: bytes, child: object, indent: str, depth: int = 0) -> list[str]:
     ctype = child.type  # type: ignore[attr-defined]
+    if ctype in _COMPOUND_TYPES:
+        return _format_compound(source_bytes, child, indent, depth)
     if ctype == "decorated_definition":
         decs = [
             _node_text(source_bytes, c)
@@ -257,7 +304,7 @@ def skeletonize_python(content: str) -> str:
         if module_doc is not None and child.start_byte == module_doc.start_byte:
             out.append(_truncate_docstring(_node_text(source_bytes, child), 260))
             continue
-        if child.type in {"import_statement", "import_from_statement", "future_import_statement"}:
+        if child.type in _IMPORT_TYPES:
             out.append(_node_text(source_bytes, child).strip())
         else:
             out.extend(_format_stmt(source_bytes, child, ""))
@@ -265,6 +312,9 @@ def skeletonize_python(content: str) -> str:
     if not out:
         return skeletonize_generic(content)
     return "\n".join(out)
+
+
+NO_DECLARATIONS_NOTE = "[no declarations found; showing the start of the file]"
 
 
 def skeletonize_generic(content: str) -> str:
@@ -283,7 +333,10 @@ def skeletonize_generic(content: str) -> str:
     if skipped > 0 and kept:
         kept.append(f"  # ... ({skipped} lines omitted)")
     if not kept:
-        return content
+        if estimate_tokens(content) <= GENERIC_FALLBACK_MAX_TOKENS:
+            return content
+        head, _ = truncate_to_tokens(content, GENERIC_FALLBACK_MAX_TOKENS)
+        return f"{NO_DECLARATIONS_NOTE}\n{head}"
     return "\n".join(kept)
 
 

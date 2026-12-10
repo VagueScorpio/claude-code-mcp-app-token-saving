@@ -14,6 +14,28 @@ _NOISY_FILES_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
+_DIFF_HEADER_RE = re.compile(r"^diff --git a/(.+) b/(.+)$")
+
+
+def _hunk_lines(sec_lines: list[str]) -> tuple[list[str], int, int]:
+    """Return (kept @@/+/- lines, adds, dels). `+++`/`---` are file headers only before the
+    first `@@`; inside a hunk they are real edits (e.g. a removed `-- SQL comment`)."""
+    kept: list[str] = []
+    adds = dels = 0
+    in_hunk = False
+    for ln in sec_lines:
+        if ln.startswith("@@"):
+            in_hunk = True
+            kept.append(ln)
+        elif not in_hunk:
+            continue
+        elif ln.startswith("+"):
+            adds += 1
+            kept.append(ln)
+        elif ln.startswith("-"):
+            dels += 1
+            kept.append(ln)
+    return kept, adds, dels
 
 
 def compact_git_diff(content: str, max_tokens: int = 600) -> str:
@@ -30,9 +52,8 @@ def compact_git_diff(content: str, max_tokens: int = 600) -> str:
         if line.startswith("diff --git "):
             if current_lines:
                 sections.append((current_file, current_lines))
-            parts = line.split()
-            b_path = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else line
-            current_file = b_path
+            header = _DIFF_HEADER_RE.match(line)  # handles paths with spaces
+            current_file = header.group(2) if header else line
             current_lines = [line]
         else:
             current_lines.append(line)
@@ -41,8 +62,7 @@ def compact_git_diff(content: str, max_tokens: int = 600) -> str:
 
     compacted_blocks: list[str] = []
     for file_path, sec_lines in sections:
-        adds = sum(1 for ln in sec_lines if ln.startswith("+") and not ln.startswith("+++"))
-        dels = sum(1 for ln in sec_lines if ln.startswith("-") and not ln.startswith("---"))
+        hunk_lines, adds, dels = _hunk_lines(sec_lines)
 
         if _NOISY_FILES_RE.search(file_path):
             compacted_blocks.append(
@@ -54,11 +74,7 @@ def compact_git_diff(content: str, max_tokens: int = 600) -> str:
             compacted_blocks.append(f"diff --git {file_path} [binary file changed]")
             continue
 
-        kept: list[str] = [f"### {file_path} (+{adds}/-{dels})"]
-        for ln in sec_lines:
-            if ln.startswith(("@@", "+", "-")) and not ln.startswith(("+++", "---")):
-                kept.append(ln)
-        compacted_blocks.append("\n".join(kept))
+        compacted_blocks.append("\n".join([f"### {file_path} (+{adds}/-{dels})", *hunk_lines]))
 
     full = "\n\n".join(compacted_blocks)
     if estimate_tokens(full) <= max_tokens:

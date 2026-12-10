@@ -20,7 +20,7 @@ CLAUDE_MD_SNIPPET = f"""{CLAUDE_MD_START}
 ## Local Working Memory (`claude-token-saver-memory`)
 - Before running broad codebase searches (`grep`/`find`) on an existing module, call `memory_recall` with a `400` token budget.
 - Whenever you resolve a non-obvious bug, finalize an architectural choice, or pause mid-task, call `memory_checkpoint` with a concise summary (<=100 tokens) and affected `file_refs`.
-- Use `memory_expand` only for specific `memory_id`s you need full details from, and use `compact_artifact` to skeletonize large Python files or fold noisy test logs/diffs.
+- Use `memory_expand` only for specific `memory_id`s you need full details from, and use `compact_artifact` to outline large Python/TypeScript/JavaScript files or fold noisy test logs/diffs.
 {CLAUDE_MD_END}
 """
 
@@ -46,13 +46,33 @@ def resolve_cli_command(subargs: list[str]) -> str:
     return _quote_args(_cli_argv(subargs))
 
 
-def _is_our_hook_entry(entry: Any) -> bool:
-    hooks = entry.get("hooks") if isinstance(entry, dict) else None
-    return isinstance(hooks, list) and any(
-        isinstance(h, dict)
-        and (HOOK_MARKER in str(h.get("command", "")) or "claude_token_saver_memory" in str(h.get("command", "")))
-        for h in hooks
-    )
+def _is_our_command(hook: Any) -> bool:
+    if not isinstance(hook, dict):
+        return False
+    command = str(hook.get("command", ""))
+    return HOOK_MARKER in command or "claude_token_saver_memory" in command
+
+
+def _strip_our_commands(entries: list[Any]) -> tuple[list[Any], int]:
+    """Remove only our commands from hook entries; keep other commands in shared entries.
+
+    Returns (kept_entries, removed_command_count). An entry is dropped only when removing
+    our commands leaves its `hooks` list empty.
+    """
+    kept: list[Any] = []
+    removed = 0
+    for entry in entries:
+        hooks = entry.get("hooks") if isinstance(entry, dict) else None
+        if not isinstance(hooks, list):
+            kept.append(entry)
+            continue
+        others = [h for h in hooks if not _is_our_command(h)]
+        removed += len(hooks) - len(others)
+        if len(others) == len(hooks):
+            kept.append(entry)
+        elif others:
+            kept.append({**entry, "hooks": others})
+    return kept, removed
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -84,11 +104,20 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 
 def _backup_settings_file(target_settings: Path) -> Path | None:
-    """Create an atomic .json.bak copy of an already-validated settings file."""
+    """Create an atomic .json.bak copy of an already-validated settings file.
+
+    `.json.bak` holds the copy from just before this run. The first backup ever made is also
+    kept as `.json.bak.orig` and never overwritten, so repeated runs can't lose the original.
+    """
     if not target_settings.exists():
         return None
     backup_path = target_settings.with_suffix(".json.bak")
-    _atomic_write_text(backup_path, target_settings.read_text(encoding="utf-8"))
+    original_path = target_settings.with_suffix(".json.bak.orig")
+    current = target_settings.read_text(encoding="utf-8")
+    if not original_path.exists():
+        first = backup_path.read_text(encoding="utf-8") if backup_path.exists() else current
+        _atomic_write_text(original_path, first)
+    _atomic_write_text(backup_path, current)
     return backup_path
 
 
@@ -133,7 +162,7 @@ def install_hooks(
         existing = hooks.get(event_name, [])
         if not isinstance(existing, list):
             existing = []
-        filtered = [entry for entry in existing if not _is_our_hook_entry(entry)]
+        filtered, _ = _strip_our_commands(existing)
         filtered.append({"matcher": "", "hooks": [{"type": "command", "command": cmd}]})
         hooks[event_name] = filtered
 
@@ -201,8 +230,31 @@ def install_hooks(
     }
 
 
-def uninstall_hooks(settings_path: Path | None = None) -> dict[str, Any]:
-    """Remove claude-token-saver-memory hooks from ~/.claude/settings.json."""
+def _remove_claude_md_block(target_md: Path) -> bool:
+    """Remove our marked guidance block from CLAUDE.md; return True if it was there."""
+    if not target_md.exists():
+        return False
+    existing_md = target_md.read_text(encoding="utf-8")
+    start_idx = existing_md.find(CLAUDE_MD_START)
+    if start_idx == -1:
+        return False
+    end_idx = existing_md.find(CLAUDE_MD_END, start_idx + len(CLAUDE_MD_START))
+    if end_idx == -1:
+        return False
+    before = existing_md[:start_idx].rstrip()
+    after = existing_md[end_idx + len(CLAUDE_MD_END) :].lstrip()
+    pieces = [p for p in (before, after) if p]
+    _atomic_write_text(target_md, ("\n\n".join(pieces) + "\n") if pieces else "")
+    return True
+
+
+def uninstall_hooks(
+    settings_path: Path | None = None,
+    *,
+    update_claude_md: bool = False,
+    claude_md_path: Path | None = None,
+) -> dict[str, Any]:
+    """Remove claude-token-saver-memory hooks (and optionally the CLAUDE.md block)."""
     target_settings = _resolve_settings_path(settings_path)
     backup_path: Path | None = None
     removed = 0
@@ -215,13 +267,21 @@ def uninstall_hooks(settings_path: Path | None = None) -> dict[str, Any]:
             for event_name in ("SessionStart", "PreCompact"):
                 entries = hooks.get(event_name)
                 if isinstance(entries, list):
-                    kept = [e for e in entries if not _is_our_hook_entry(e)]
-                    removed += len(entries) - len(kept)
-                    hooks[event_name] = kept
+                    kept, count = _strip_our_commands(entries)
+                    removed += count
+                    if kept:
+                        hooks[event_name] = kept
+                    else:
+                        hooks.pop(event_name, None)
             _atomic_write_text(target_settings, json.dumps(data, indent=2) + "\n")
 
-    return {
+    result: dict[str, Any] = {
         "settings_path": str(target_settings),
         "backup_path": str(backup_path) if backup_path else None,
         "removed": removed,
     }
+    if update_claude_md:
+        target_md = claude_md_path or (Path.home() / ".claude" / "CLAUDE.md")
+        result["claude_md_path"] = str(target_md)
+        result["claude_md_block_removed"] = _remove_claude_md_block(target_md)
+    return result

@@ -79,6 +79,48 @@ def test_python_ast_skeletonizer_keeps_signatures_and_caches(tmp_path: Path) -> 
     assert second.compacted_content == first.compacted_content
 
 
+def test_python_skeleton_keeps_definitions_inside_if_try_with_blocks() -> None:
+    src = (
+        "import sys\n"
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from x import Y\n"
+        "if sys.platform == 'win32':\n"
+        "    def win_only(a):\n"
+        "        return a\n"
+        "else:\n"
+        "    pass\n"
+        "try:\n"
+        "    import ujson as json\n"
+        "except ImportError:\n"
+        "    import json\n"
+        "if __name__ == '__main__':\n"
+        "    run()\n"
+        "def top():\n"
+        "    return 1\n"
+    )
+    out = compact_artifact_content(content=src, kind="code", file_path="m.py").compacted_content
+    ast.parse(out)
+    for kept in ("if TYPE_CHECKING:", "from x import Y", "def win_only(a):", "else:",
+                 "import ujson as json", "except ImportError:", "import json", "def top():"):
+        assert kept in out, kept
+    assert "__main__" not in out and "return a" not in out
+
+
+def test_skeleton_cache_key_is_versioned(tmp_path: Path) -> None:
+    from claude_token_saver_memory.compaction.router import SKELETON_FORMAT
+    from claude_token_saver_memory.files import compute_bytes_sha256
+
+    store = MemoryStore(tmp_path / "v.db", embedder=NullEmbeddingProvider())
+    sha = compute_bytes_sha256(SAMPLE_PYTHON.encode("utf-8"))
+    # An outline cached under the old unversioned key must not be served.
+    store.put_cached_artifact(file_hash=f"python:{sha}", file_path="o.py", language="python",
+                              compacted_content="STALE", original_tokens=1, compacted_tokens=1)
+    res = compact_artifact_content(content=SAMPLE_PYTHON, file_path="o.py", store=store)
+    assert res.cache_hit is False and "STALE" not in res.compacted_content
+    assert store.get_cached_artifact(f"python:v{SKELETON_FORMAT}:{sha}") is not None
+
+
 def test_python_ast_docstring_truncation_preserves_valid_quotes() -> None:
     tricky_py = (
         '"""' + ("M" * 400) + '"""\n\n'
@@ -145,6 +187,35 @@ def test_log_folder_preserves_python_offending_line_and_js_rust_frames() -> None
     assert "node_modules" not in out
 
 
+def test_log_folder_keeps_error_lines_that_name_library_paths() -> None:
+    log = "\n".join(
+        [
+            "Traceback (most recent call last):",
+            '  File "src/app.py", line 3, in <module>',
+            '  File "/venv/lib/python3.12/site-packages/foo/core.py", line 9, in raiseError',
+            "ImportError: cannot import name 'X' from 'foo' (/venv/lib/python3.12/site-packages/foo/__init__.py)",
+            "Error: Cannot find module 'left-pad' (required from /app/node_modules/x/index.js)",
+        ]
+    )
+    out = compact_artifact_content(content=log, kind="log", max_tokens=400).compacted_content
+    assert "ImportError: cannot import name 'X'" in out
+    assert "Cannot find module 'left-pad'" in out
+    assert "[collapsed 1 internal/library stack frames]" in out
+    assert "foo/core.py" not in out
+
+
+def test_log_folder_keeps_final_summary_when_over_budget() -> None:
+    log = "\n".join(
+        [f"FAILED tests/test_{i}.py::test_x - AssertionError: value {i} wrong" for i in range(200)]
+        + ["=== 200 failed, 3 passed in 9.1s ==="]
+    )
+    res = compact_artifact_content(content=log, kind="log", max_tokens=300)
+    assert "200 failed, 3 passed" in res.compacted_content
+    assert "FAILED tests/test_0.py" in res.compacted_content
+    assert "[... log cut to fit token budget ...]" in res.compacted_content
+    assert res.compacted_tokens <= 300
+
+
 def test_diff_compactor_folds_lockfiles_and_keeps_code_hunks() -> None:
     sample_diff = """diff --git a/uv.lock b/uv.lock
 index 1111111..2222222 100644
@@ -172,6 +243,27 @@ index 3333333..4444444 100644
     assert "+        if not token:" in res.compacted_content
 
 
+def test_diff_compactor_keeps_edits_that_look_like_file_headers() -> None:
+    diff = (
+        "diff --git a/q.sql b/q.sql\n"
+        "--- a/q.sql\n"
+        "+++ b/q.sql\n"
+        "@@ -1,3 +1,2 @@\n"
+        "--- old comment\n"
+        "-SELECT 1;\n"
+        "+SELECT 2;\n"
+        "++++counter\n"
+    )
+    out = compact_artifact_content(content=diff, kind="diff", max_tokens=400).compacted_content
+    assert "### q.sql (+2/-2)" in out
+    assert "--- old comment" in out and "++++counter" in out
+    assert "--- a/q.sql" not in out and "+++ b/q.sql" not in out
+
+
+    spaced = "diff --git a/my file.py b/my file.py\n@@ -1 +1 @@\n-a\n+b\n"
+    assert "### my file.py (+1/-1)" in compact_artifact_content(content=spaced, kind="diff").compacted_content
+
+
 def test_artifact_cache_keys_by_language_and_txt_not_forced_to_log(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path / "cache_lang.db", embedder=NullEmbeddingProvider())
     constants_py = "MAX_RETRIES = {\n    'read': 3,\n    'write': 5,\n}\n"
@@ -196,3 +288,20 @@ def test_artifact_cache_keys_by_language_and_txt_not_forced_to_log(tmp_path: Pat
     req_res = compact_artifact_content(content=reqs, kind="auto", file_path="requirements.txt")
     assert req_res.kind == "code"
     assert req_res.compacted_content == reqs
+
+
+def test_huge_file_without_declarations_gets_a_note_and_a_capped_head() -> None:
+    from claude_token_saver_memory.compaction.ast_python import (
+        NO_DECLARATIONS_NOTE,
+        skeletonize_generic,
+    )
+    from claude_token_saver_memory.config import GENERIC_FALLBACK_MAX_TOKENS
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    small = "a=1;b=2;\nc=3;\n"
+    assert skeletonize_generic(small) == small  # small files are unchanged
+
+    huge = "x" * 200 + ";" + ("a=1;b=2;c=3;" * 20000)
+    out = skeletonize_generic(huge)
+    assert out.startswith(NO_DECLARATIONS_NOTE + "\n" + "x" * 50)
+    assert estimate_tokens(out) <= GENERIC_FALLBACK_MAX_TOKENS + 20

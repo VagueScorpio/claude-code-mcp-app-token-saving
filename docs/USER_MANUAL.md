@@ -62,7 +62,7 @@ During long coding sessions, Claude Code repeatedly re-reads large files, re-run
 ### Verified Requirements
 | Requirement | Verified Value / Detail |
 | --- | --- |
-| **Python Runtime** | Python `>= 3.11` (`3.11`, `3.12`, `3.13` supported; verified on Python `3.12.3` Linux and CI matrix `3.11`/`3.12` on Windows and Ubuntu). |
+| **Python Runtime** | Python `>= 3.11` (`3.11`, `3.12`, `3.13` supported; verified on Python `3.12.3` Linux and CI matrix `3.11`/`3.12`/`3.13` on Windows and Ubuntu). |
 | **Operating Systems** | Microsoft Windows (primary target) and POSIX / Linux (tested on Linux x86_64; macOS supported by dependency markers). |
 | **Core Python Dependencies** | `mcp>=1.2.0,<2.0.0`, `fastembed>=0.4.0`, `numpy>=1.26.0`, `tree-sitter>=0.23.0`, `tree-sitter-python>=0.23.0`, `tree-sitter-typescript>=0.23.0`, and `sqlite-vec>=0.1.6` (on Windows AMD64, Linux x86_64/aarch64, macOS). |
 | **SQLite FTS5** | Python's built-in `sqlite3` module compiled with FTS5 full-text search support (verified via `doctor`). |
@@ -221,7 +221,7 @@ Exposed as the MCP tool `memory_checkpoint` when `claude-token-saver-memory serv
 | `summary` | Yes | string | — | Must be non-empty; capped at `100` tokens. |
 | `raw_context` | No | string \| null | `null` | Detailed notes/stack traces fetched only via `memory_expand`. |
 | `file_refs` | No | list[string] \| null | `null` | Paths inside the repo root; external/traversal paths are silently skipped. |
-| `cwd` | No | string \| null | `null` | Existing directory path; defaults to server launch directory. |
+| `cwd` | No | string \| null | `null` | Existing directory inside the allowed workspace root(s); defaults to server launch directory. |
 
 ### Step-by-Step Procedure
 1. Complete a decision, bugfix, architectural analysis, or task milestone in Claude Code.
@@ -315,7 +315,7 @@ Compresses large source files, noisy terminal/test logs, or unified git diffs be
 Exposed as the MCP tool `compact_artifact`.
 
 ### What It Does
-- **Source Code (`kind="code"`):** For Python (`.py`, `.pyi`, `.pyw`, or detected Python syntax), parses with `tree-sitter-python` (depth-capped at 32 nested classes), retaining imports, class/function signatures, decorators, assignments, and truncated docstrings while replacing bodies with `...`. Caches the full skeleton in SQLite `artifact_cache` keyed by `<language>:<sha256>`. Other languages use a structural declaration outline fallback (`skeletonize_generic`).
+- **Source Code (`kind="code"`):** For Python (`.py`, `.pyi`, `.pyw`, or detected Python syntax), parses with `tree-sitter-python` (depth-capped at 32 nested classes), retaining imports, class/function signatures, decorators, assignments, and truncated docstrings while replacing bodies with `...`. Caches the full skeleton in SQLite `artifact_cache` keyed by `<language>:v2:<sha256>` (the `v2` changes whenever the outline format changes, so old outlines are not reused). Module- and class-level `if`/`try`/`with` blocks keep their header lines and the definitions inside them. TypeScript and JavaScript (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, ...) use `tree-sitter-typescript` in the same way, including `if`/`else` and `try`/`catch` blocks. Other languages use a structural declaration outline fallback (`skeletonize_generic`); a file with no declarations at all (for example a minified bundle) is returned as-is, or, above 8000 tokens, as its start behind a `[no declarations found; showing the start of the file]` note.
 - **Logs (`kind="log"`):** Strips ANSI escape codes and `\r` progress overwrites, folds passing test lines, collapses internal library stack frames (`site-packages`, `node_modules`, `_pytest/`, etc.), keeps Python error lines + caret indicators and JS/TS/Rust/Go/C# frames, and deduplicates repeated errors with `(xN)` counters.
 - **Git Diffs (`kind="diff"`):** Folds lockfiles (`uv.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `Cargo.lock`, `Gemfile.lock`, `composer.lock`, `go.sum`) and `.min.js`/`.min.css`/`.map` files to single-line summaries while preserving code hunks within `max_tokens`.
 
@@ -327,7 +327,7 @@ Exposed as the MCP tool `compact_artifact`.
 | `kind` | No | string | `"auto"` | `"auto"`, `"code"`, `"log"`, or `"diff"`. |
 | `max_tokens` | No | integer | `600` | Maximum token budget for compacted output. |
 | `save_summary` | No | boolean | `false` | When `true`, also saves a `file_summary` checkpoint (linking `file_path` if inside repo). |
-| `cwd` | No | string \| null | `null` | Must remain inside allowed workspace root(s) when reading `file_path`. |
+| `cwd` | No | string \| null | `null` | Must be inside the allowed workspace root(s); `file_path` must be too. |
 
 ### Expected Result & Output
 Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `savings_pct`, `cache_hit`, `content`, and optional `saved_memory_id`. Logs savings to `token_metrics`.
@@ -349,11 +349,11 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
 - **Purpose:** Configures Claude Code hooks in `~/.claude/settings.json`, optionally updates `~/.claude/CLAUDE.md`, optionally registers the MCP server, or removes hooks with `--uninstall`.
 - **Options:**
   - `--settings-path <PATH>`: Custom `settings.json` path (default `~/.claude/settings.json`).
-  - `--claude-md`: Appends or updates the managed guidance block in `~/.claude/CLAUDE.md`.
+  - `--claude-md`: Appends or updates the managed guidance block in `~/.claude/CLAUDE.md`. With `--uninstall`, removes that block instead (since v0.2.3).
   - `--claude-md-path <PATH>`: Custom `CLAUDE.md` path.
   - `--register-mcp`: Runs `claude mcp add -s user claude-token-saver-memory -- <cli> serve`.
-  - `--uninstall`: Removes only `claude-token-saver-memory` hook entries from `SessionStart` and `PreCompact` (preserving all other hooks and creating a `.json.bak` backup).
-- **Safety:** Validates JSON before writing, creates an atomic `.json.bak` backup only after valid JSON is parsed, writes atomically via temp file + `fsync` + `os.replace`, and quotes hook commands safely with `shlex.quote` (POSIX) or `subprocess.list2cmdline` (Windows).
+  - `--uninstall`: Removes only `claude-token-saver-memory` hook commands from `SessionStart` and `PreCompact`. Other hooks are kept, even ones that share an entry with ours (since v0.2.3). Creates a `.json.bak` backup.
+- **Safety:** Validates JSON before writing, creates an atomic `.json.bak` backup only after valid JSON is parsed (the very first backup is also kept as `settings.json.bak.orig` and never overwritten), writes atomically via temp file + `fsync` + `os.replace`, and quotes hook commands safely with `shlex.quote` (POSIX) or `subprocess.list2cmdline` (Windows).
 
 ### `claude-token-saver-memory hook session-start` & `hook pre-compact`
 - **Purpose:** Invoked automatically by Claude Code on session start and before `/compact`.
@@ -454,7 +454,7 @@ These capabilities are intended for power users, multi-repo workflows, air-gappe
 
 `claude-token-saver-memory` is a CLI/MCP tool and defines no GUI hotkeys, mouse gestures, or context menus. Its built-in efficiency features are:
 
-- **Automatic `SessionStart` Bootstrap:** Zero manual prompting needed on session start; runs in `<30 ms` by using `NullEmbeddingProvider` (no ONNX load).
+- **Automatic `SessionStart` Bootstrap:** Zero manual prompting needed on session start; takes roughly 70–110 ms because the hook loads no MCP server, numpy, embedding model, or tree-sitter grammar.
 - **Automatic `PreCompact` State Flush:** Automatically captures touched files, todos, error blockers, and decision notes before Claude Code's `/compact` runs.
 - **SHA-256 AST Skeleton Cache:** Re-compacting an unchanged Python file hits `artifact_cache` immediately (`cache_hit: true`) without re-parsing.
 - **Progressive Disclosure (`memory_recall` → `memory_expand`):** Keeps `raw_context` out of the prompt buffer until you explicitly drill into one `memory_id`.
@@ -508,8 +508,8 @@ These capabilities are intended for power users, multi-repo workflows, air-gappe
 - **Solution:** Re-read or compact the updated file, verify whether the old decision still holds, and save an updated `memory_checkpoint`.
 - **Prevention:** This is expected protective behavior—always re-verify stale memories before relying on them.
 
-### Problem 7: `ValueError: cwd does not exist: ...`
-- **What you experience:** Running `status --cwd <path>` or calling an MCP tool with a bad `cwd` raises an error.
+### Problem 7: `error: cwd does not exist: ...`
+- **What you experience:** `status --cwd <path>` or `prune --cwd <path>` prints `error: cwd does not exist: ...` and exits with code 1 (no traceback since v0.2.3). An MCP tool with a bad `cwd` returns `{"error": "..."}`. A `cwd` outside the allowed workspace root(s) gets the "outside allowed workspace root(s)" message whether or not the folder exists.
 - **Likely Cause:** The specified directory path has a typo, was deleted, or contains invalid characters (`\x00`).
 - **Solution:** Pass an existing directory path or omit `cwd` to use the current working directory.
 
@@ -664,10 +664,10 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 # Documentation Audit
 
 ## Documentation Coverage
-This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.1`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
+This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.3`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
-- Directly verified by running `claude-token-saver-memory` `0.1.2` (`--version`, `--help`, subcommand `--help`, `doctor`, `status`), inspecting live `FastMCP._tool_manager._tools` schemas, and executing the 46-test `pytest` suite (`46 passed`) plus `ruff check src tests` (clean): The v0.2.0–v0.2.2 additions (`cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations) are verified by the automated test suite (67 tests).
+- Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.3: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (86 tests) plus `ruff check src tests` (clean).
   - All CLI commands, arguments, and JSON output fields.
   - All 4 MCP tools, parameter types, defaults, validation rules, token caps, deduplication, staleness flags, and AST/log/diff compaction.
   - Workspace confinement (`allowed_roots` / `_bound_root`), `shlex.quote` / `list2cmdline` hook quoting, 64 KiB streaming SHA-256 hashing, 5 MiB compaction cap, `MAX_AST_DEPTH = 32`, `0o700`/`0o600` POSIX permissions, `<session-bootstrap>` tag sanitization, and atomic `settings.json` / `CLAUDE.md` installation and uninstallation.
@@ -691,4 +691,3 @@ This manual documents the entire user-facing surface of `claude-token-saver-memo
 
 ## Recommended Follow-Up
 1. Run `claude-token-saver-memory doctor --warmup` and `install --claude-md --register-mcp` on your primary Windows machine with Claude Code CLI installed to confirm live MCP registration and `SessionStart`/`PreCompact` hook execution.
-2. Add a link to [docs/USER_MANUAL.md](USER_MANUAL.md) from `README.md` if you plan to ship the manual in future releases.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess as sp
+import sys
 from pathlib import Path
 
 import pytest
@@ -144,7 +145,54 @@ def test_installer_is_idempotent_preserves_existing_hooks_and_uninstalls(tmp_pat
     assert removed["backup_path"] is not None
     data_after = json.loads(settings_path.read_text(encoding="utf-8"))
     assert len(data_after["hooks"]["SessionStart"]) == 1
-    assert len(data_after["hooks"]["PreCompact"]) == 0
+    assert "PreCompact" not in data_after["hooks"]  # emptied event list is removed
+
+
+def test_installer_keeps_user_commands_that_share_an_entry_with_ours(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    shared = {
+        "matcher": "",
+        "hooks": [
+            {"type": "command", "command": "echo user-own-hook"},
+            {"type": "command", "command": "claude-token-saver-memory hook session-start"},
+        ],
+    }
+    settings_path.write_text(json.dumps({"hooks": {"SessionStart": [shared]}}), encoding="utf-8")
+
+    install_hooks(settings_path=settings_path)
+    entries = json.loads(settings_path.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    commands = [h["command"] for e in entries for h in e["hooks"]]
+    assert "echo user-own-hook" in commands
+    assert sum("hook session-start" in c for c in commands) == 1
+
+    removed = uninstall_hooks(settings_path=settings_path)
+    assert removed["removed"] == 2  # one SessionStart + one PreCompact command
+    entries = json.loads(settings_path.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    assert [h["command"] for e in entries for h in e["hooks"]] == ["echo user-own-hook"]
+
+
+def test_installer_keeps_the_first_backup_across_runs(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text('{"theme": "original"}', encoding="utf-8")
+    install_hooks(settings_path=settings_path)
+    install_hooks(settings_path=settings_path)
+    uninstall_hooks(settings_path=settings_path)
+    orig = tmp_path / "settings.json.bak.orig"
+    assert json.loads(orig.read_text(encoding="utf-8")) == {"theme": "original"}
+
+
+def test_uninstall_with_claude_md_removes_only_our_block(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    md_path = tmp_path / "CLAUDE.md"
+    md_path.write_text("# Mine\n\nKEEP ME\n", encoding="utf-8")
+    install_hooks(settings_path=settings_path, update_claude_md=True, claude_md_path=md_path)
+    assert CLAUDE_MD_START in md_path.read_text(encoding="utf-8")
+
+    res = uninstall_hooks(settings_path=settings_path, update_claude_md=True, claude_md_path=md_path)
+    assert res["claude_md_block_removed"] is True
+    md = md_path.read_text(encoding="utf-8")
+    assert CLAUDE_MD_START not in md and "KEEP ME" in md
+    assert "SessionStart" not in json.loads(settings_path.read_text(encoding="utf-8"))["hooks"]
 
 
 def test_installer_does_not_clobber_backup_on_corrupt_settings(tmp_path: Path) -> None:
@@ -247,3 +295,28 @@ def test_cli_doctor_and_status_smoke(monkeypatch, tmp_path: Path, sample_repo: P
     assert main(["status", "--cwd", str(sample_repo)]) == 0
     stat_out = json.loads(capsys.readouterr().out)
     assert stat_out["db_exists"] is False
+
+
+def test_hook_entry_points_do_not_import_heavy_modules() -> None:
+    """Hooks run on every session start and /compact; they must not load the MCP server,
+    tree-sitter grammars, fastembed, or numpy (rule 3: start in milliseconds)."""
+    code = (
+        "import sys\n"
+        "from claude_token_saver_memory import cli\n"
+        "import claude_token_saver_memory.hooks.session_start\n"
+        "import claude_token_saver_memory.hooks.pre_compact\n"
+        "heavy = [m for m in ('mcp', 'numpy', 'fastembed', 'tree_sitter') if m in sys.modules]\n"
+        "print(','.join(heavy))\n"
+    )
+    out = sp.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == ""
+
+
+def test_hook_clis_exit_zero_without_stdin(monkeypatch, capsys) -> None:
+    from claude_token_saver_memory.hooks.pre_compact import run_pre_compact_cli
+    from claude_token_saver_memory.hooks.session_start import run_session_start_cli
+
+    monkeypatch.setattr(sys, "stdin", None)
+    assert run_session_start_cli() == 0
+    assert run_pre_compact_cli() == 0
+    assert capsys.readouterr().out == ""

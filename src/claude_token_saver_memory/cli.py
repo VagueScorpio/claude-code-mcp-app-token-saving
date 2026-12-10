@@ -14,17 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from claude_token_saver_memory import __version__
-from claude_token_saver_memory.compaction.ast_python import skeletonize_python
-from claude_token_saver_memory.compaction.ast_typescript import skeletonize_tsx
 from claude_token_saver_memory.config import Config, configure_utf8_stdio
-from claude_token_saver_memory.db.schema import try_load_sqlite_vec
+from claude_token_saver_memory.db.schema import SchemaVersionError
 from claude_token_saver_memory.db.store import MemoryStore
-from claude_token_saver_memory.embeddings.provider import FastEmbedProvider, NullEmbeddingProvider
-from claude_token_saver_memory.hooks.installer import install_hooks, uninstall_hooks
-from claude_token_saver_memory.hooks.pre_compact import run_pre_compact_cli
-from claude_token_saver_memory.hooks.session_start import run_session_start_cli
+from claude_token_saver_memory.embeddings.provider import NullEmbeddingProvider
 from claude_token_saver_memory.project import detect_project_context
-from claude_token_saver_memory.server import run_stdio_server
+
+# Heavier modules (the MCP server, tree-sitter grammars, fastembed, the installer) are imported
+# inside the commands that use them, so `hook session-start` / `hook pre-compact` start fast.
 
 
 def _print_json(data: dict[str, Any]) -> int:
@@ -113,6 +110,11 @@ def _cmd_prune_all(cfg: Config, days: int, dry_run: bool) -> int:
 
 
 def _cmd_doctor(warmup: bool) -> int:
+    from claude_token_saver_memory.compaction.ast_python import skeletonize_python
+    from claude_token_saver_memory.compaction.ast_typescript import skeletonize_tsx
+    from claude_token_saver_memory.db.schema import try_load_sqlite_vec
+    from claude_token_saver_memory.embeddings.provider import FastEmbedProvider
+
     cfg = Config.from_env()
     report: dict[str, Any] = {
         "version": __version__,
@@ -178,7 +180,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Install SessionStart & PreCompact hooks into ~/.claude/settings.json.",
     )
     inst_p.add_argument("--settings-path", type=Path, default=None)
-    inst_p.add_argument("--claude-md", action="store_true", help="Append guidance to ~/.claude/CLAUDE.md.")
+    inst_p.add_argument(
+        "--claude-md", action="store_true",
+        help="Add guidance to ~/.claude/CLAUDE.md (with --uninstall: remove it).",
+    )
     inst_p.add_argument("--claude-md-path", type=Path, default=None)
     inst_p.add_argument("--register-mcp", action="store_true", help="Run `claude mcp add -s user`.")
     inst_p.add_argument("--uninstall", action="store_true", help="Remove hooks from settings.json.")
@@ -209,18 +214,41 @@ def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        return _dispatch(args)
+    except (ValueError, OSError, sqlite3.Error, SchemaVersionError) as exc:
+        # Ordinary mistakes (bad --cwd, unreadable folder, DB from a newer release) get one
+        # clear line on stderr instead of a traceback.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "serve":
+        from claude_token_saver_memory.server import run_stdio_server
+
         run_stdio_server()
         return 0
     if args.command == "hook":
         if args.hook_name == "session-start":
+            from claude_token_saver_memory.hooks.session_start import run_session_start_cli
+
             return run_session_start_cli()
         if args.hook_name == "pre-compact":
+            from claude_token_saver_memory.hooks.pre_compact import run_pre_compact_cli
+
             return run_pre_compact_cli()
     if args.command == "install":
+        from claude_token_saver_memory.hooks.installer import install_hooks, uninstall_hooks
+
         if args.uninstall:
-            return _print_json(uninstall_hooks(settings_path=args.settings_path))
+            return _print_json(
+                uninstall_hooks(
+                    settings_path=args.settings_path,
+                    update_claude_md=args.claude_md,
+                    claude_md_path=args.claude_md_path,
+                )
+            )
         return _print_json(
             install_hooks(
                 settings_path=args.settings_path,

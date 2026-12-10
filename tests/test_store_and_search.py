@@ -392,3 +392,56 @@ def test_deduplicated_checkpoint_backfills_missing_embedding(
     assert c2.status == "deduplicated"
     assert c2.id == c1.id
     assert online_store.get_stats(project_hash="proj1")["embeddings_stored"] == 1
+
+
+def test_repeated_dedup_merges_keep_raw_context_bounded_and_newest(
+    tmp_path: Path, sample_repo: Path
+) -> None:
+    from claude_token_saver_memory.config import MAX_MERGED_RAW_CONTEXT_TOKENS
+    from claude_token_saver_memory.tokens import keep_last_tokens
+
+    store = MemoryStore(tmp_path / "grow.db", embedder=NullEmbeddingProvider())
+    for i in range(60):
+        res = store.checkpoint(
+            project_hash="proj1", branch="main", project_root=sample_repo, category="decision",
+            summary="same recurring summary", raw_context=f"note number {i} " + "detail " * 200,
+        )
+    assert res.status == "deduplicated"
+    with sqlite3.connect(tmp_path / "grow.db") as conn:
+        raw = conn.execute("SELECT raw_context FROM memories").fetchone()[0]
+    assert estimate_tokens(raw) <= MAX_MERGED_RAW_CONTEXT_TOKENS
+    assert raw.startswith("[older notes trimmed]") and "note number 59" in raw
+    assert "note number 0 " not in raw
+
+    text = " ".join(f"word{i}" for i in range(100))
+    tail, cut = keep_last_tokens(text, 20)
+    assert cut is True and tail.startswith("...") and tail.endswith("word99")
+    assert estimate_tokens(tail) <= 20
+    assert keep_last_tokens("short", 20) == ("short", False)
+
+
+def test_failed_model_load_is_retried_after_the_backoff_window(monkeypatch) -> None:
+    import sys
+    import types
+
+    from claude_token_saver_memory.embeddings import provider as prov
+
+    calls = {"n": 0}
+
+    class FlakyTextEmbedding:
+        def __init__(self, model_name: str) -> None:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("offline")
+
+    fake = types.ModuleType("fastembed")
+    fake.TextEmbedding = FlakyTextEmbedding  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastembed", fake)
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(prov.time, "monotonic", lambda: clock["t"])
+
+    p = prov.FastEmbedProvider()
+    assert p.warmup() is False and p.last_error == "offline"
+    assert p.warmup() is False and calls["n"] == 1  # still inside the window: no new attempt
+    clock["t"] += prov.MODEL_RETRY_AFTER_SECONDS + 1
+    assert p.warmup() is True and calls["n"] == 2

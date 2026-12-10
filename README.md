@@ -1,6 +1,6 @@
 # `claude-token-saver-memory`
 
-Cross-platform (**Windows & Linux**) local Model Context Protocol (MCP) server that gives Claude Code a **structured, query-on-demand working memory** backed by SQLite FTS5 + `sqlite-vec`, local ONNX embeddings (`BAAI/bge-small-en-v1.5` via `fastembed`), Tree-sitter Python AST skeletonization, log/diff compaction, and automated `SessionStart` / `PreCompact` hooks.
+Cross-platform (**Windows & Linux**) local Model Context Protocol (MCP) server that gives Claude Code a **structured, query-on-demand working memory** backed by SQLite FTS5 + `sqlite-vec`, local ONNX embeddings (`BAAI/bge-small-en-v1.5` via `fastembed`), Tree-sitter code outlines for Python, TypeScript and JavaScript, log/diff compaction, and automated `SessionStart` / `PreCompact` hooks.
 
 See [docs/TUTORIAL_ELI5.md](docs/TUTORIAL_ELI5.md) for a beginner step-by-step tutorial, [docs/USER_MANUAL.md](docs/USER_MANUAL.md) for the complete user manual, and [docs/DESIGN.md](docs/DESIGN.md) for the architecture and data model.
 
@@ -75,7 +75,7 @@ claude mcp add -s user claude-token-saver-memory -- claude-token-saver-memory se
 | `claude-token-saver-memory serve` | Runs the local `stdio` MCP server. |
 | `claude-token-saver-memory hook session-start` | Emits `<session-bootstrap>` (`<= 300` tokens) for Claude Code's `SessionStart` hook. |
 | `claude-token-saver-memory hook pre-compact` | Extracts unsaved state deltas and file hashes from the transcript JSONL before `/compact`. |
-| `claude-token-saver-memory install` | Safely backs up and updates `~/.claude/settings.json` with hooks (add `--claude-md`, `--register-mcp`, or `--uninstall`). |
+| `claude-token-saver-memory install` | Safely backs up and updates `~/.claude/settings.json` with hooks (add `--claude-md`, `--register-mcp`, or `--uninstall`; `--uninstall --claude-md` also removes the CLAUDE.md block). |
 | `claude-token-saver-memory status` | Shows active memories, cache counts, and estimated tokens saved for the current repo. |
 | `claude-token-saver-memory prune [--days 30] [--dry-run] [--all]` | Deletes retired memories and old cache rows, folds old savings records into totals, and shrinks the DB. Active memories are never touched. `--all` cleans every project's database in `CLAUDE_MEMORY_DIR`. |
 | `claude-token-saver-memory doctor [--warmup]` | Verifies FTS5, `sqlite-vec`, `tree-sitter-python`, `tree-sitter-typescript`, and ONNX embeddings. |
@@ -99,3 +99,7 @@ uv sync --group dev
 uv run ruff check src tests
 uv run pytest -v
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

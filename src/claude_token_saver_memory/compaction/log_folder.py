@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from claude_token_saver_memory.tokens import truncate_to_tokens
+from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 _PASSING_TEST_RE = re.compile(
@@ -52,6 +52,19 @@ def strip_ansi(text: str) -> str:
     return "\n".join(ln.rsplit("\r", 1)[-1] for ln in cleaned.split("\n"))
 
 
+def _is_stack_frame(line: str) -> bool:
+    return len(line) <= 1024 and bool(_STACK_FRAME_RE.search(line))
+
+
+def _is_internal_noise(line: str) -> bool:
+    """Library/runtime lines to collapse. An error message that merely names a library path
+    (e.g. `ImportError: ... (site-packages/foo.py)`) is kept; frames are collapsed even when a
+    function name contains "Error"."""
+    if not _INTERNAL_FRAME_RE.search(line) or _SUMMARY_LINE_RE.search(line):
+        return False
+    return _is_stack_frame(line) or not _ERROR_LINE_RE.search(line)
+
+
 def _signature(line: str) -> str:
     return _NORMALIZE_SIG_RE.sub("<id>", " ".join(line.split()))
 
@@ -76,7 +89,7 @@ def fold_log_output(content: str, max_tokens: int = 600) -> str:
             passing_count += 1
             py_followup = 0
             continue
-        if _INTERNAL_FRAME_RE.search(line) and not _SUMMARY_LINE_RE.search(line):
+        if _is_internal_noise(line):
             internal_frames_collapsed += 1
             py_followup = 0
             continue
@@ -96,7 +109,7 @@ def fold_log_output(content: str, max_tokens: int = 600) -> str:
 
         is_high = bool(
             is_frame_followup
-            or (len(line) <= 1024 and _STACK_FRAME_RE.search(line))
+            or _is_stack_frame(line)
             or _ERROR_LINE_RE.search(line)
             or _SUMMARY_LINE_RE.search(line)
         )
@@ -128,5 +141,23 @@ def fold_log_output(content: str, max_tokens: int = 600) -> str:
     rendered.extend(f"{e[0]} (x{e[1]})" if int(e[1]) > 1 else str(e[0]) for e in entries)
 
     result = "\n".join(rendered)
-    result, _ = truncate_to_tokens(result, max_tokens)
-    return result
+    if estimate_tokens(result) <= max_tokens:
+        return result
+    return _fit_keeping_summary(rendered, max_tokens)
+
+
+_CUT_MARKER = "[... log cut to fit token budget ...]"
+
+
+def _fit_keeping_summary(lines: list[str], max_tokens: int) -> str:
+    """Cut an over-budget log from the middle so the final summary lines (e.g. `3 failed`) survive."""
+    tail_idx = [i for i, ln in enumerate(lines) if _SUMMARY_LINE_RE.search(ln)][-4:]
+    if not tail_idx:
+        return truncate_to_tokens("\n".join(lines), max_tokens)[0]
+    tail, _ = truncate_to_tokens("\n".join(lines[i] for i in tail_idx), max(1, max_tokens // 3))
+    skip = set(tail_idx)
+    body = "\n".join(ln for i, ln in enumerate(lines) if i not in skip)
+    head_budget = max_tokens - estimate_tokens(tail) - estimate_tokens(_CUT_MARKER) - 2
+    head = truncate_to_tokens(body, head_budget, suffix="")[0] if head_budget > 0 else ""
+    out = "\n".join(part for part in (head, _CUT_MARKER, tail) if part)
+    return truncate_to_tokens(out, max_tokens)[0]

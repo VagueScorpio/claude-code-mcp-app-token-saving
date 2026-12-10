@@ -34,7 +34,8 @@ Worked example: `compaction/ast_typescript.py` (TypeScript/TSX/JavaScript) — c
    - respect `MAX_AST_DEPTH` on nesting; fall back to `skeletonize_generic` if nothing was kept.
 3. Register it at module import: `register_skeletonizer("<lang>", [".ext", ...], skeletonize_<lang>)`.
 4. Import the module in `compaction/router.py` so it registers, and check `_CODE_EXTS` includes the extensions.
-5. The cache key is `"<language>:<sha256>"` — no change needed.
+5. The cache key is `"<language>:v<SKELETON_FORMAT>:<sha256>"` (`compaction/router.py`). A new
+   language needs no change; bump `SKELETON_FORMAT` whenever an existing outline's output changes.
 6. Add tests in `tests/test_compaction.py`: bodies removed, signatures kept, CRLF input gives
    the same output as LF, cache hit on second call.
 7. Add the check to `_cmd_doctor` in `cli.py` and update README feature list + CHANGELOG.
@@ -48,7 +49,8 @@ Worked example: `compaction/ast_typescript.py` (TypeScript/TSX/JavaScript) — c
 4. Any new file read: `resolve_project_path` + `self._is_path_allowed(resolved, allowed_roots)`,
    plus a size cap (see `MAX_COMPACT_FILE_BYTES`). Add a traversal test in
    `tests/test_security_hardening.py`.
-5. Return plain dicts; errors as `{"error": "..."}` rather than raising.
+5. Return plain dicts. Decorate the tool with `@_errors_as_dict`: it turns `ValueError`, `OSError`,
+   `sqlite3.Error` and `SchemaVersionError` into `{"error": "..."}`. Other exceptions still raise.
 
 ## Recipe 3 — Add a config setting or env var
 

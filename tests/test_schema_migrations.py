@@ -145,3 +145,67 @@ def test_add_column_if_missing_rejects_unsafe_identifiers(tmp_path: Path) -> Non
             add_column_if_missing(conn, "memories; DROP TABLE memories", "x", "TEXT")
         assert add_column_if_missing(conn, "memories", "note", "TEXT") is True
         assert add_column_if_missing(conn, "memories", "note", "TEXT") is False
+
+
+def test_newer_database_gets_no_ddl_before_refusal(tmp_path: Path) -> None:
+    db = tmp_path / "newer.db"
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE renamed_in_future (x)")
+        conn.execute("PRAGMA user_version = 99")
+        conn.commit()
+    with pytest.raises(SchemaVersionError):
+        open_connection(db)
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+    assert names == {"renamed_in_future"}  # old tables were not recreated
+
+
+@pytest.mark.skipif(
+    not schema_mod.try_load_sqlite_vec(sqlite3.connect(":memory:")), reason="sqlite-vec unavailable"
+)
+def test_vec_table_is_backfilled_and_rebuilt_on_dim_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    class Fixed:
+        def __init__(self, dim: int) -> None:
+            self.dim, self.model_name = dim, f"fixed-{dim}"
+
+        def embed(self, text: str):
+            v = np.zeros(self.dim, dtype=np.float32)
+            v[len(text) % self.dim] = 1.0
+            return v
+
+    db = tmp_path / "vec.db"
+    common = {"project_hash": "p", "branch": "main", "project_root": tmp_path, "category": "decision"}
+
+    # Embeddings saved while sqlite-vec could not load...
+    monkeypatch.setattr(schema_mod, "try_load_sqlite_vec", lambda _c: False)
+    MemoryStore(db_path=db, embedder=Fixed(4)).checkpoint(summary="first memory", **common)
+    monkeypatch.undo()
+    # ...are copied into the new vec table once it can load.
+    MemoryStore(db_path=db, embedder=Fixed(4)).checkpoint(summary="second memory note", **common)
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        schema_mod.try_load_sqlite_vec(conn)
+        assert conn.execute("SELECT COUNT(*) FROM memories_vec").fetchone()[0] == 2
+
+    # A model with another dimension rebuilds the table with only matching vectors.
+    MemoryStore(db_path=db, embedder=Fixed(8)).checkpoint(summary="third memory entry", **common)
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        schema_mod.try_load_sqlite_vec(conn)
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'memories_vec'").fetchone()[0]
+        assert "float[8]" in sql
+        assert conn.execute("SELECT COUNT(*) FROM memories_vec").fetchone()[0] == 1
+
+
+def test_current_database_skips_the_core_schema_script(tmp_path: Path) -> None:
+    db = tmp_path / "s.db"
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        schema_mod.ensure_schema(conn, vec_enabled=False)
+        assert schema_mod.get_schema_version(conn) == SCHEMA_VERSION
+        scripts: list[str] = []
+        conn.set_trace_callback(scripts.append)
+        schema_mod.ensure_schema(conn, vec_enabled=False)
+        conn.set_trace_callback(None)
+    assert not any("CREATE" in s.upper() for s in scripts)

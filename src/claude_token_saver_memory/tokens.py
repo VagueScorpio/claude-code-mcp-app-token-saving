@@ -66,3 +66,13 @@ def truncate_to_tokens(text: str, max_tokens: int, suffix: str = "...") -> tuple
         cut = cut[:-1].rstrip()
         result = f"{cut}{suffix_use}" if suffix_use else cut
     return result, True
+
+
+def keep_last_tokens(text: str, max_tokens: int, prefix: str = "...") -> tuple[str, bool]:
+    """Like truncate_to_tokens, but keeps the END of the text (newest notes in an append log).
+
+    The estimator is symmetric under reversal, so this reuses truncate_to_tokens on the
+    reversed string. Returns (text, was_truncated).
+    """
+    cut, truncated = truncate_to_tokens(text[::-1], max_tokens, suffix=prefix[::-1])
+    return cut[::-1], truncated

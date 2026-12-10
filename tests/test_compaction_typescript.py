@@ -122,3 +122,21 @@ def test_router_detects_ts_and_js_languages_and_caches(tmp_path: Path) -> None:
 def test_unparseable_input_falls_back_without_raising() -> None:
     assert skeletonize_typescript("") == ""
     assert isinstance(skeletonize_tsx("}}}} ((( <<< garbage"), str)
+
+
+def test_if_and_try_blocks_with_declarations_are_kept() -> None:
+    code = (
+        'if (typeof window !== "undefined") {\n'
+        "  function inner(a: number): number { return a; }\n"
+        "} else {\n"
+        "  doThing();\n"
+        "}\n"
+        "try { var polyfill = require('p'); } catch (e) { log(e); }\n"
+        "if (debug) { console.log('noise'); }\n"
+    )
+    out = skeletonize_typescript(code)
+    assert 'if (typeof window !== "undefined") {' in out
+    assert "function inner(a: number): number { ... }" in out
+    assert "} else {" in out
+    assert "} catch (e) {" in out
+    assert "noise" not in out and "return a" not in out

@@ -77,7 +77,7 @@ Key ideas:
 
 | Item | Choice |
 | --- | --- |
-| Python | >= 3.11 (CI: 3.11, 3.12 on windows-latest and ubuntu-latest) |
+| Python | >= 3.11 (CI: 3.11, 3.12, 3.13 on windows-latest and ubuntu-latest) |
 | Packaging | Hatchling; `uv` for sync/lock/run; console script `claude-token-saver-memory` |
 | MCP | `mcp>=1.2,<2` using `FastMCP` over stdio |
 | Storage | stdlib `sqlite3` with FTS5 + WAL; `sqlite-vec>=0.1.6` (platform-gated marker) |
@@ -86,7 +86,8 @@ Key ideas:
 | AST | `tree-sitter>=0.23`, `tree-sitter-python>=0.23`, `tree-sitter-typescript>=0.23` |
 | Dev | `pytest>=8.3`, `ruff>=0.8` (rules E,F,I,UP,B; line length 100; ignore E501) |
 
-The sdist uses an explicit `only-include` allowlist: `src`, `tests`, `docs`, `README.md`, `pyproject.toml`.
+The sdist uses an explicit `only-include` allowlist: `src`, `tests`, `docs`, `README.md`, `pyproject.toml`,
+`LICENSE` (MIT), `CHANGELOG.txt`. CI installs with `uv sync --locked`, so a stale `uv.lock` fails the build.
 
 ## 5. Architecture
 
@@ -95,7 +96,7 @@ Claude Code ──MCP stdio──► server.py (FastMCP, MemoryService: 4 tools)
      │                         │
      │ hooks (CLI)             ├── db/store.py   MemoryStore (checkpoint/recall/expand/bootstrap/cache/metrics)
      ├─ SessionStart ──────────┤      └─ db/schema.py  SQLite + FTS5 + optional vec0, WAL
-     └─ PreCompact ────────────┤── compaction/  router → ast_python | log_folder | diff_compactor
+     └─ PreCompact ────────────┤── compaction/  router → ast_python | ast_typescript | log_folder | diff_compactor
                                ├── embeddings/  FastEmbedProvider (lazy) | NullEmbeddingProvider
                                ├── files.py     confinement, LF-normalized hashing, staleness
                                ├── project.py   git root, branch, project_hash
@@ -111,7 +112,8 @@ src/claude_token_saver_memory/
   __init__.py  __main__.py  cli.py  server.py  config.py  project.py  files.py  tokens.py
   db/schema.py  db/store.py
   embeddings/provider.py
-  compaction/router.py  compaction/ast_python.py  compaction/log_folder.py  compaction/diff_compactor.py
+  compaction/router.py  compaction/ast_python.py  compaction/ast_typescript.py
+  compaction/log_folder.py  compaction/diff_compactor.py
   hooks/session_start.py  hooks/pre_compact.py  hooks/installer.py
 ```
 
@@ -149,12 +151,16 @@ higher version than the code supports raises `SchemaVersionError` and is never d
 ## 7. The four MCP tools
 
 Keep exactly four tools with one-line descriptions (tool schemas cost tokens every turn).
-All accept an optional `cwd` that selects the project.
+All accept an optional `cwd` that selects the project; it must be inside the allowed roots (checked
+before anything else, with the same error whether or not the path exists). Every tool returns
+`{"error": ...}` for ordinary failures (bad input, file or database errors, a newer schema) instead of
+raising.
 
 | Tool | Inputs | Behavior |
 | --- | --- | --- |
-| `memory_checkpoint` | `category`, `summary`, `raw_context?`, `file_refs?` | Truncate summary to 100 tokens (warn if cut). Hash file_refs (confined to project root, POSIX paths, deduped). Dedup within same project/branch/category: exact normalized-text match, or cosine >= 0.92 with same model and dim → merge raw_context (append with `---`) and file_refs, return `status: "deduplicated"` + similarity. A new `task_state` retires the previous active one on the branch. Returns id, status, token_cost, file_refs_count. |
-| `memory_recall` | `query`, `token_budget=500` (clamped 50..2000), `category?`, `branch?` | Hybrid search (section 8). Greedy-pack results into the budget (entry cost = summary + flags + 12). Always return at least one result, truncated if needed. Returns `search_mode` (hybrid / fts5 / recent), tokens_used, `truncated_by_budget`, and per memory: id, category, branch, summary, `stale` flags, `expandable`. Bumps access_count and logs a progressive-disclosure metric. |
+| `memory_checkpoint` | `category`, `summary`, `raw_context?`, `file_refs?` | Truncate summary to 100 tokens (warn if cut). Hash file_refs (confined to project root, POSIX paths, deduped). Dedup within same project/branch/category: exact normalized-text match, or cosine >= 0.92 with same model and dim → merge raw_context (append with `---`, then keep only the newest 8000 tokens) and file_refs, return `status: "deduplicated"` + similarity. A new `task_state` retires the previous active one on the branch. Returns id, status, token_cost, file_refs_count. |
+| `memory_recall` | `query`, `token_budget=500` (clamped 50..2000), `category?`, `branch?` | Hybrid search (section 8). Greedy-pack results into the budget (entry cost = summary + flags + 12); a result that cannot fit
+even without flags is skipped before its files are hashed. Always return at least one result, truncated if needed. Returns `search_mode` (hybrid / fts5 / recent), tokens_used, `truncated_by_budget`, and per memory: id, category, branch, summary, `stale` flags, `expandable`. Bumps access_count and logs a progressive-disclosure metric. |
 | `memory_expand` | `memory_id`, `max_tokens=1500` (clamped 50..8000) | Return raw_context truncated to budget plus live per-file status (fresh / stale / missing / unhashed). Scoped to the current project_hash and active rows. |
 | `compact_artifact` | `content?` or `file_path?`, `kind=auto|code|log|diff`, `max_tokens=600`, `save_summary=false` | Compact via section 9. File reads are confined to allowed roots and capped at 5 MiB. Returns kind, language, original/compacted tokens, savings_pct, cache_hit, content. With `save_summary`, also store a `file_summary` memory and return its id. Errors come back as `{"error": ...}`. |
 
@@ -177,12 +183,14 @@ All accept an optional `cwd` that selects the project.
 extensions → code), then by content (`diff --git` or `@@` hunk → diff; Traceback, FAILURES, PASSED,
 ANSI codes, `npm ERR!`, `pytest` → log), else code.
 
-**Code** — Tree-sitter skeleton, cached by `"<language>:<LF-normalized sha256>"` in `artifact_cache`:
+**Code** — Tree-sitter skeleton, cached by `"<language>:v<SKELETON_FORMAT>:<LF-normalized sha256>"` (currently `v2`) in `artifact_cache`:
 keep module docstring (truncated ~260 chars), imports, class headers, decorators, function signatures
-(multi-line signatures re-indented), docstrings (truncated ~220 chars, quotes kept valid), and
+(multi-line signatures re-indented), `if`/`try`/`with` blocks at module or class level (headers kept,
+only the definitions and imports inside), docstrings (truncated ~220 chars, quotes kept valid), and
 top-level / class-level assignments compacted to `name = ...` when long. Replace bodies with `...`.
 Recursion depth cap 32. Languages without a grammar use a regex outline (`L<n>: <decl line>` plus
-`# ... (N lines omitted)`). Language registry: `register_skeletonizer(lang, exts, fn)`.
+`# ... (N lines omitted)`); a file with no declarations at all is returned as-is, or, above 8000
+tokens, as its start behind a `[no declarations found; ...]` note. Language registry: `register_skeletonizer(lang, exts, fn)`.
 
 TypeScript/JavaScript (`compaction/ast_typescript.py`, one `tree-sitter-typescript` package): `.ts/.mts/.cts`
 use the TypeScript grammar; `.tsx` and `.js/.jsx/.mjs/.cjs` use the TSX grammar (parses JSX and plain JS).
@@ -190,17 +198,22 @@ Keep imports/exports, function and method signatures as `header { ... }`, arrow 
 `const` or class fields the same way, class headers and members, abstract/method signatures, decorators,
 namespaces (recursed), and interfaces/type aliases/enums/`declare` blocks verbatim up to 30 lines.
 Long values become `const x = ...`. A JSDoc `/** ... */` directly above a kept declaration is reduced to
-its first line. Same depth cap of 32.
+its first line. `if`/`else` and `try`/`catch`/`finally` blocks keep their headers and the declarations
+inside. Same depth cap of 32. Bump `SKELETON_FORMAT` in `router.py` whenever outline output changes,
+so old cached outlines are not reused.
 
 **Logs** — strip ANSI and carriage-return progress lines; fold passing-test lines into a count;
 collapse library/internal stack frames (site-packages, node_modules, `<frozen`, `_pytest/`, etc.);
 dedupe lines by a signature that masks hex addresses, timestamps, and UUIDs (shown as `(xN)`);
 keep error, summary, and stack-frame lines (plus Python frame follow-up lines); keep only the last 6
-ordinary lines when errors exist. Truncate to budget.
+ordinary lines when errors exist. A line that names a library path but is an error (not a frame) is
+kept. Over budget: keep the head of the log plus its last summary lines, with a
+`[... log cut to fit token budget ...]` marker between them.
 
 **Diffs** — split by file; fold lockfiles and generated files (package-lock, yarn.lock, uv.lock,
 Cargo.lock, go.sum, *.min.js, *.map, ...) to `[folded ...: +A/-D lines]`; mark binary files; keep
-`@@` hunk headers and +/- lines with a `### path (+A/-D)` header. If over budget, fit files in order
+`@@` hunk headers and +/- lines (a changed line that starts with `++`/`--` is content, not a header)
+with a `### path (+A/-D)` header. If over budget, fit files in order
 and list the rest as omitted.
 
 Every compaction records a `token_metrics` event.
@@ -209,7 +222,8 @@ Every compaction records a `token_metrics` event.
 
 Installed into `~/.claude/settings.json` by `claude-token-saver-memory install`. Both hooks read
 hook JSON from stdin (2 MiB cap, non-TTY only), use `NullEmbeddingProvider` (no ONNX load), and
-**always exit 0** — errors go to stderr only.
+**always exit 0** — errors go to stderr only, including a missing or closed stdin. The hook path imports
+no MCP server, numpy, fastembed, or tree-sitter, so a run takes roughly 70-110 ms.
 
 - **SessionStart** → `hook session-start`. If the project DB exists and has content, print
   `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<session-bootstrap branch=\"...\">...</session-bootstrap>"}}`.
@@ -224,10 +238,12 @@ hook JSON from stdin (2 MiB cap, non-TTY only), use `NullEmbeddingProvider` (no 
   `Done: ... | Next: ... | Edited: ... | Blocker: ...` (<= 95 tokens) and a JSON raw_context with
   completed_steps, pending_steps, active_blockers, next_target_file, touched_files, notes.
 
-**Installer** requirements: validate existing JSON is an object; back up to `settings.json.bak`;
+**Installer** requirements: validate existing JSON is an object; back up to `settings.json.bak` (and keep the very first backup as `settings.json.bak.orig`, never
+overwritten);
 atomic write (temp file in the same folder, fsync, copy mode, `os.replace`); idempotent (remove its own
-old entries, matched by the command containing the package name); `--uninstall` removes only its own
-entries. Command string: the console script if on PATH, else `python -m claude_token_saver_memory`,
+old commands, matched by the command containing the package name, and drop an entry only when nothing
+else is left in it); `--uninstall` removes only its own commands, keeps other hooks that share an entry,
+and with `--claude-md` also removes the guidance block. Command string: the console script if on PATH, else `python -m claude_token_saver_memory`,
 quoted with `list2cmdline` (Windows) or `shlex.quote` (POSIX); refuse arguments with newline, CR, or NUL.
 `--claude-md` adds or replaces a guidance block between
 `<!-- claude-token-saver-memory:start -->` / `<!-- claude-token-saver-memory:end -->` in `~/.claude/CLAUDE.md`.
@@ -240,14 +256,15 @@ or returns the command to run manually.
 
 | Command | Purpose |
 | --- | --- |
-| `serve` | Run the stdio MCP server; pin allowed roots to the launch repo unless the env var sets them. |
+| `serve` | Run the stdio MCP server; pin allowed roots to the launch repo unless the env var sets them. Every tool's `cwd` and every `compact_artifact` path must be inside them. |
 | `hook session-start` / `hook pre-compact` | Hook entry points (section 10). |
 | `install [--claude-md] [--register-mcp] [--uninstall] [--settings-path P] [--claude-md-path P]` | Set up Claude Code. |
 | `status [--cwd DIR]` | Project root, hash, branch, DB path, counts by category, embeddings, cache entries, estimated tokens saved. |
 | `prune [--days 30] [--dry-run] [--cwd DIR \| --all]` | Delete retired memories (and their embeddings/vectors) and cache rows older than N days; replace old metric rows with one summed row per event_type (totals preserved); VACUUM. Never touches active memories. `--all` runs this on every `<16 hex>.db` in the memory dir (other files untouched), reports per-DB results and totals, continues past a failing DB, and exits 1 if any failed. |
 | `doctor [--warmup]` | Check FTS5, sqlite-vec, tree-sitter Python and TypeScript grammars, fastembed; `--warmup` downloads/loads the model. |
 
-Every entry point forces UTF-8 on stdin/stdout/stderr (Windows consoles default to cp1252).
+Ordinary mistakes (missing `--cwd`, unreadable folder, a database from a newer release) print one
+`error: ...` line to stderr and exit 1, with no traceback. Every entry point forces UTF-8 on stdin/stdout/stderr (Windows consoles default to cp1252).
 
 ## 12. Configuration
 
@@ -256,7 +273,7 @@ Every entry point forces UTF-8 on stdin/stdout/stderr (Windows consoles default 
 | `CLAUDE_MEMORY_DIR` | `~/.claude/mcp-memory` | Where `.db` files live. |
 | `CLAUDE_MEMORY_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | fastembed model name. |
 | `CLAUDE_MEMORY_DISABLE_EMBEDDINGS` | off | `1/true/yes/on` → FTS5-only, no model load. |
-| `CLAUDE_MEMORY_ALLOWED_ROOTS` | launch repo root | `os.pathsep`-separated roots `compact_artifact` may read. |
+| `CLAUDE_MEMORY_ALLOWED_ROOTS` | launch repo root | `os.pathsep`-separated roots that every tool's `cwd` and `compact_artifact` paths must be inside. |
 | `CLAUDE_MEMORY_SHARE_BY_REMOTE` | off | Hash project by normalized remote URL only, so several checkouts share one DB. |
 
 Project identity: inside git → `remote:<normalized url>|path:<lowercase posix root>` (or remote only
@@ -266,14 +283,16 @@ when sharing by remote; path only when there is no remote); outside git → `dir
 Git calls have a 3 s timeout.
 
 Built-in limits (in `config.py`): summary 100, recall default 500 / max 2000, expand default 1500 /
-max 8000, compact default 600, bootstrap 300, task_state 150, dedup 0.92, hook stdin 2 MiB,
+max 8000, compact default 600, bootstrap 300, task_state 150 (a safety net for old rows; new summaries are
+already capped at 100), merged raw_context 8000 (newest notes kept), no-declaration fallback 8000,
+dedup 0.92, hook stdin 2 MiB,
 hash file cap 50 MiB, compact file cap 5 MiB.
 
 ## 13. Security requirements
 
 - Path confinement: resolve symlinks, reject paths outside the root, other Windows drives, UNC paths,
   and NUL bytes. Store refs as POSIX relative paths.
-- Server file reads limited to `allowed_roots` and 5 MiB.
+- Server file reads and every tool's `cwd` limited to `allowed_roots`; file reads capped at 5 MiB.
 - SQL: parameters only; FTS tokens quoted.
 - Hook stdin size-capped; transcript read from the tail with a byte cap.
 - Bootstrap envelope cannot be closed by memory text; branch attribute HTML-escaped.
@@ -286,8 +305,8 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 46 tests across compaction, file hashing, hooks, MCP tools,
-security hardening, and store/search. Cover every rule in section 13 with a test.
+`src/auth.py`). Current suite: 86 tests across compaction, file hashing, hooks, MCP tools,
+security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases
 

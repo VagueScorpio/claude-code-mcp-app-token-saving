@@ -17,8 +17,15 @@ DEFAULT_RECALL_BUDGET = 500
 MAX_RECALL_BUDGET = 2000
 DEFAULT_EXPAND_MAX_TOKENS = 1500
 MAX_EXPAND_MAX_TOKENS = 8000
+# Cap for raw_context after a deduplicated checkpoint merges new notes in (newest text kept).
+MAX_MERGED_RAW_CONTEXT_TOKENS = MAX_EXPAND_MAX_TOKENS
 DEFAULT_COMPACT_MAX_TOKENS = 600
+# A file with no recognizable declarations (e.g. a minified bundle) is "outlined" as its own text;
+# above this size only the start is kept, behind a note, so the cache doesn't store huge blobs.
+GENERIC_FALLBACK_MAX_TOKENS = MAX_EXPAND_MAX_TOKENS
 SESSION_BOOTSTRAP_MAX_TOKENS = 300
+# Safety net for task_state rows written before the 100-token summary cap (or edited by hand);
+# new summaries are already capped lower, so this normally changes nothing.
 TASK_STATE_MAX_TOKENS = 150
 DEDUP_COSINE_THRESHOLD = 0.92
 MAX_HOOK_STDIN_BYTES = 2 * 1024 * 1024
@@ -93,9 +100,13 @@ def configure_utf8_stdio() -> None:
 def read_hook_stdin_json(max_bytes: int = MAX_HOOK_STDIN_BYTES) -> dict[str, Any]:
     """Configure UTF-8 stdio and parse a size-bounded JSON object from non-TTY stdin."""
     configure_utf8_stdio()
-    if sys.stdin.isatty():
+    stdin = sys.stdin
+    try:
+        if stdin is None or stdin.isatty():
+            return {}
+        raw = stdin.read(max_bytes + 1)
+    except (OSError, ValueError):  # closed or unreadable stdin: treat as no payload
         return {}
-    raw = sys.stdin.read(max_bytes + 1)
     if len(raw) > max_bytes:
         return {}
     raw = raw.strip()

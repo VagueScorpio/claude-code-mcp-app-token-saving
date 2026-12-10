@@ -11,9 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
-
-import numpy as np
+from typing import TYPE_CHECKING, Any
 
 from claude_token_saver_memory.config import (
     DEDUP_COSINE_THRESHOLD,
@@ -21,6 +19,7 @@ from claude_token_saver_memory.config import (
     DEFAULT_RECALL_BUDGET,
     DEFAULT_SUMMARY_MAX_TOKENS,
     MAX_EXPAND_MAX_TOKENS,
+    MAX_MERGED_RAW_CONTEXT_TOKENS,
     MAX_RECALL_BUDGET,
     SESSION_BOOTSTRAP_MAX_TOKENS,
     TASK_STATE_MAX_TOKENS,
@@ -38,7 +37,10 @@ from claude_token_saver_memory.files import (
     check_file_refs_staleness,
     format_staleness_flags,
 )
-from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
+from claude_token_saver_memory.tokens import estimate_tokens, keep_last_tokens, truncate_to_tokens
+
+if TYPE_CHECKING:  # numpy loads lazily so hooks (no embeddings) start fast
+    import numpy as np
 
 VALID_CATEGORIES = ("decision", "bugfix", "architecture", "task_state", "file_summary")
 
@@ -276,6 +278,10 @@ class MemoryStore:
                         merged_raw = raw_context.strip()
                     elif raw_context.strip() not in merged_raw:
                         merged_raw = f"{merged_raw}\n\n---\n{raw_context.strip()}"
+                        # Repeated merges must not grow one row forever; keep the newest notes.
+                        merged_raw, _ = keep_last_tokens(
+                            merged_raw, MAX_MERGED_RAW_CONTEXT_TOKENS, prefix="[older notes trimmed] ..."
+                        )
                 conn.execute(
                     """
                     UPDATE memories
@@ -546,6 +552,11 @@ class MemoryStore:
 
             for mid, _score in scored:
                 row = row_by_id[mid]
+                # Flags only add tokens, so a candidate that can't fit without them can be skipped
+                # before its files are hashed (same result, less disk work).
+                if items and tokens_used + int(row["token_cost"]) + 12 > budget:
+                    truncated_by_budget = True
+                    continue
                 file_refs = _parse_file_refs(row["file_refs"])
                 statuses = check_file_refs_staleness(file_refs, project_root)
                 flags = format_staleness_flags(statuses)

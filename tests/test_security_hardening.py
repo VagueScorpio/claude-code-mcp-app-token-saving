@@ -262,8 +262,11 @@ def test_rt15_memory_tools_refuse_cwd_outside_allowed_roots(tmp_path: Path) -> N
     ok = svc.memory_checkpoint(category="decision", summary="inside ok", cwd=str(inside_sub))
     assert ok["status"] == "created"
 
-    missing = svc.memory_recall(query="x", cwd=str(tmp_path / "nope"))
-    assert "does not exist" in missing["error"]
+    # Outside the roots, a missing folder looks the same as an existing one (no existence probe).
+    missing_outside = svc.memory_recall(query="x", cwd=str(tmp_path / "nope"))
+    assert "outside allowed workspace root" in missing_outside["error"]
+    missing_inside = svc.memory_recall(query="x", cwd=str(workspace / "nope"))
+    assert "does not exist" in missing_inside["error"]
 
 
 def test_rt16_unconfigured_service_binds_to_first_workspace(tmp_path: Path) -> None:
@@ -276,3 +279,26 @@ def test_rt16_unconfigured_service_binds_to_first_workspace(tmp_path: Path) -> N
 
     assert svc.memory_checkpoint(category="decision", summary="a", cwd=str(first))["status"] == "created"
     assert "error" in svc.memory_recall(query="a", cwd=str(second))
+
+
+def test_rt17_tool_failures_return_error_dicts_instead_of_raising(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cfg = Config(memory_dir=tmp_path / "mem", embed_model="disabled", disable_embeddings=True)
+    svc = MemoryService(config=cfg, embedder=NullEmbeddingProvider())
+
+    assert "summary must be non-empty" in svc.memory_checkpoint(
+        category="decision", summary="   ", cwd=str(repo)
+    )["error"]
+
+    # A database written by a newer release: every tool reports it instead of raising.
+    ok = svc.memory_checkpoint(category="decision", summary="seed", cwd=str(repo))
+    db_path = cfg.db_path_for(detect_project_context(repo).project_hash)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA user_version = 999")
+    for res in (
+        svc.memory_recall(query="seed", cwd=str(repo)),
+        svc.memory_expand(memory_id=ok["id"], cwd=str(repo)),
+        svc.compact_artifact(content="x = 1\n", cwd=str(repo)),
+    ):
+        assert "Upgrade the package" in res["error"]

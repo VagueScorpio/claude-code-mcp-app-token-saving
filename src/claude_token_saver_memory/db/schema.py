@@ -196,34 +196,54 @@ def ensure_schema(
     embedding_dim: int = EMBEDDING_DIM,
 ) -> bool:
     """Create tables, FTS5 triggers, run pending migrations, and set up the optional vec0 table."""
-    conn.executescript(CORE_SCHEMA_SQL)
-    migrate_schema(conn)
+    version = get_schema_version(conn)
+    # Refuse a newer database before running any DDL on it.
+    if version > SCHEMA_VERSION:
+        migrate_schema(conn)  # raises SchemaVersionError
+    # A DB stamped with the current version already ran the core script and every migration
+    # (the stamp is written last), so the common case is just this one PRAGMA read.
+    if version != SCHEMA_VERSION:
+        conn.executescript(CORE_SCHEMA_SQL)
+        migrate_schema(conn)
     if not vec_enabled:
         return False
 
     target_dim = int(embedding_dim)
     try:
-        existing = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories_vec'"
-        ).fetchone()
+        existing_dim = _vec_table_dim(conn)
         if target_dim <= 0:
-            return existing is not None
+            return existing_dim is not None
+        if existing_dim == target_dim:
+            return True
+        _rebuild_vec_table(conn, target_dim)
+        return True
+    except sqlite3.Error as exc:
+        logger.debug("Could not initialize memories_vec (%s); using numpy fallback.", exc)
+        return False
 
-        recreated = False
-        if existing is not None:
-            match = _VEC_DIM_RE.search(str(existing["sql"] or ""))
-            existing_dim = int(match.group(1)) if match else None
-            if existing_dim != target_dim:
-                conn.execute("DROP TABLE IF EXISTS memories_vec")
-                recreated = True
 
-        conn.execute(
-            f"CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec USING vec0("
-            f"memory_id TEXT PRIMARY KEY, "
-            f"embedding float[{target_dim}]"
-            f")"
-        )
-        if recreated:
+def _vec_table_dim(conn: sqlite3.Connection) -> int | None:
+    """Return the stored memories_vec dimension, 0 if unreadable, or None if there is no table."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories_vec'"
+    ).fetchone()
+    if row is None:
+        return None
+    match = _VEC_DIM_RE.search(str(row[0] or ""))
+    return int(match.group(1)) if match else 0
+
+
+def _rebuild_vec_table(conn: sqlite3.Connection, target_dim: int) -> None:
+    """(Re)create memories_vec at target_dim and fill it from memory_embeddings, all in one
+    transaction, so a crash can't leave a half-filled table that is never refilled."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if _vec_table_dim(conn) != target_dim:  # re-check under the write lock
+            conn.execute("DROP TABLE IF EXISTS memories_vec")
+            conn.execute(
+                f"CREATE VIRTUAL TABLE memories_vec USING vec0("
+                f"memory_id TEXT PRIMARY KEY, embedding float[{int(target_dim)}])"
+            )
             rows = conn.execute(
                 """
                 SELECT e.memory_id, e.embedding
@@ -233,16 +253,15 @@ def ensure_schema(
                 """,
                 (target_dim,),
             ).fetchall()
-            for r in rows:
-                conn.execute(
-                    "INSERT INTO memories_vec (memory_id, embedding) VALUES (?, ?)",
-                    (r["memory_id"], r["embedding"]),
-                )
-        conn.commit()
-        return True
-    except sqlite3.Error as exc:
-        logger.debug("Could not initialize memories_vec (%s); using numpy fallback.", exc)
-        return False
+            conn.executemany(
+                "INSERT INTO memories_vec (memory_id, embedding) VALUES (?, ?)",
+                [(r[0], r[1]) for r in rows],
+            )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 def _restrict_posix_mode(path: Path, mode: int) -> None:

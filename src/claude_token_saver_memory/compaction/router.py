@@ -17,6 +17,10 @@ from claude_token_saver_memory.db.store import MemoryStore
 from claude_token_saver_memory.files import compute_bytes_sha256
 from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
+# Bump when skeleton output changes, so outlines cached by an older version are rebuilt.
+# Cache key: "<language>:v<SKELETON_FORMAT>:<LF-normalized sha256>".
+SKELETON_FORMAT = 2
+
 _CODE_EXTS = (
     ".py", ".pyi", ".pyw", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
     ".cs", ".go", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".hpp", ".rb", ".php",
@@ -78,7 +82,9 @@ def compact_artifact_content(
     if resolved_kind == "code":
         content_hash = compute_bytes_sha256(content.encode("utf-8", errors="replace"))
         language = detect_code_language(file_path, content)
-        cached = store.get_cached_artifact(f"{language}:{content_hash}") if store else None
+        cached = (
+            store.get_cached_artifact(f"{language}:v{SKELETON_FORMAT}:{content_hash}") if store else None
+        )
         if cached is not None and cached.language == language:
             compacted, _ = truncate_to_tokens(cached.compacted_content, max_tokens)
             lang = cached.language
@@ -88,7 +94,7 @@ def compact_artifact_content(
             full_skeleton, lang = skeletonize_code(content, file_path=file_path, language=language)
             if store is not None:
                 store.put_cached_artifact(
-                    file_hash=f"{lang}:{content_hash}",
+                    file_hash=f"{lang}:v{SKELETON_FORMAT}:{content_hash}",
                     file_path=file_path,
                     language=lang,
                     compacted_content=full_skeleton,

@@ -194,3 +194,15 @@ def test_prune_all_with_missing_memory_dir_and_option_conflicts(
         main(["prune", "--all", "--cwd", str(tmp_path)])
     assert exc.value.code == 2
     assert main(["prune", "--all", "--days", "-1"]) == 2
+
+
+def test_status_and_prune_report_ordinary_mistakes_without_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_MEMORY_DIR", str(tmp_path / "mem"))
+    missing = tmp_path / "does-not-exist"
+    for command in (["status", "--cwd", str(missing)], ["prune", "--cwd", str(missing)]):
+        assert main(command) == 1
+        err = capsys.readouterr().err
+        assert err.startswith("error: ")
+        assert "Traceback" not in err

@@ -6,17 +6,82 @@ Entries before v0.2.0 were reconstructed from git history on 2026-12-10.
 
 TABLE OF CONTENTS
 -----------------
-1. v0.2.2 — prune --all; automatic releases (2026-12-10)
-2. v0.2.1 — Schema versioning and migrations (2026-12-10)
-3. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
-4. v0.2.0 — Claude Code takeover files (2026-12-10)
-5. v0.1.2 — Security hardening and documentation (2026-12-06)
-6. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
-7. v0.1.0 — Release hardening (2026-12-03)
-8. v0.1.0 — Initial implementation (2026-12-03)
+1. v0.2.3 — Independent audit fixes (2026-12-10)
+2. v0.2.2 — prune --all; automatic releases (2026-12-10)
+3. v0.2.1 — Schema versioning and migrations (2026-12-10)
+4. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
+5. v0.2.0 — Claude Code takeover files (2026-12-10)
+6. v0.1.2 — Security hardening and documentation (2026-12-06)
+7. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
+8. v0.1.0 — Release hardening (2026-12-03)
+9. v0.1.0 — Initial implementation (2026-12-03)
 
 
-1. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
+1. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
+-----------------------------------------------
+What:
+  An outside, line-by-line audit of v0.2.2 found 28 issues (report: audit/AUDIT_REPORT_v1.0.md,
+  kept locally, git-ignored). 25 fixed (F-019 and F-028 in part), 3 deferred. 19 new tests
+  (67 -> 86). MCP tool schemas unchanged.
+  High:
+  - F-001 installer: install/uninstall removed whole hook entries that merely contained our
+    command, deleting the user's own hooks in the same entry. Now only our commands are removed;
+    an entry is dropped only when it becomes empty; empty event lists are removed on uninstall.
+  - F-002 log_folder: error lines that mention a library path (site-packages, node_modules, ...)
+    were dropped as stack-frame noise. Only real frames / non-error lines are noise now.
+  Medium:
+  - F-003 log_folder: over budget, the log keeps its head plus the last summary lines, with a
+    "[... log cut to fit token budget ...]" marker, instead of losing the final summary.
+  - F-004 cli/embeddings/store: hooks imported the MCP server, numpy and tree-sitter on every run
+    (~470 ms). Heavy imports are now lazy; a hook run is ~65-110 ms. A test enforces it.
+  - F-005 ast_python/ast_typescript: definitions inside module/class-level if/try/with blocks
+    (Python) and if/else, try/catch/finally (TS/JS) were dropped. They are kept under their
+    block headers. router.SKELETON_FORMAT = 2 versions the cache key so old outlines are rebuilt.
+  - F-006 diff_compactor: changed lines starting with "++"/"--" were treated as file headers.
+    "+++"/"---" are headers only before the first "@@" of a file section.
+  - F-007 store: raw_context grew on every deduplicated merge. Capped at
+    MAX_MERGED_RAW_CONTEXT_TOKENS (8000), newest text kept (new tokens.keep_last_tokens).
+  Low:
+  - F-009 installer: the first settings.json backup is kept as settings.json.bak.orig.
+  - F-010 server: all four tools return {"error": ...} for ValueError, OSError, sqlite3.Error and
+    SchemaVersionError (one _errors_as_dict decorator) instead of raising.
+  - F-011 config/hooks: hooks exit 0 when stdin is None, closed or unreadable.
+  - F-012 server: cwd is checked against the allowed roots before git runs in it; an outside path
+    gets the same error whether or not it exists.
+  - F-013 schema: a newer database is refused before any DDL runs on it.
+  - F-014 schema: the sqlite-vec table rebuild (drop, create, refill from memory_embeddings) is
+    one BEGIN IMMEDIATE transaction; first creation also backfills existing vectors.
+  - F-015 cli: status/prune print "error: ..." and exit 1 instead of a traceback.
+  - F-016 installer/cli: install --uninstall --claude-md removes the CLAUDE.md block; the block's
+    text now mentions TypeScript/JavaScript.
+  - F-017 docs: README, USER_MANUAL, TUTORIAL_ELI5, BLUEPRINT, HANDOFF, SKILL.md, CLAUDE.md and the
+    session_start.py comment corrected and updated for this release.
+  - F-018 release.yml: a manual run publishes only from refs/heads/main.
+  - F-019 ci.yml: uv sync --locked (part; the setup-uv bump / SHA pin is deferred).
+  - F-020: MIT LICENSE added; LICENSE and CHANGELOG.txt included in the sdist.
+  - F-022 diff_compactor: file names with spaces parsed from "diff --git a/X b/X" correctly.
+  Info / optimization:
+  - F-023 config: TASK_STATE_MAX_TOKENS documented as a safety net for old rows.
+  - F-024 ast_python: a file with no declarations above 8000 tokens is returned as its start
+    behind a "[no declarations found; ...]" note (GENERIC_FALLBACK_MAX_TOKENS), not cached whole.
+  - F-026 embeddings: a failed model load is retried after MODEL_RETRY_AFTER_SECONDS (600).
+  - F-027 store: recall skips a candidate that can't fit the budget before hashing its files.
+  - F-028 schema: a database already at the current version skips the core schema script (part;
+    merging compact_artifact's three connections is deferred).
+  Deferred (need an owner decision): F-008 Windows hook quoting under Git Bash (needs real
+  Windows), F-021 case-insensitive DB hashing on Linux (would move existing DBs), F-025 fastembed
+  as an optional extra.
+Why:
+  - The audit treated the code as a stranger's and checked every claim against the code; these
+    were the places where behavior, docs or safety did not match what the project promises.
+How:
+  - One finding at a time, in severity order, each with a regression test; ruff + pytest after
+    each step. Re-inspected all changed regions afterwards; ruff, pytest (86), doctor, actionlint
+    and hook timing re-run. Version 0.2.2 -> 0.2.3 in pyproject.toml and __init__.py; release
+    notes in docs/releases/v0.2.3.md.
+
+
+2. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
 ------------------------------------------------------
 What:
   - `claude-token-saver-memory prune --all [--days N] [--dry-run]` cleans every project database
@@ -46,7 +111,7 @@ How:
     data is never changed by that.
 
 
-2. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
+3. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
 --------------------------------------------------------
 What:
   - db/schema.py: every memory database now records its layout version in SQLite's built-in
@@ -72,7 +137,7 @@ How:
     Hooks still exit 0 (the error goes to stderr).
 
 
-3. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
+4. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
 -------------------------------------------
 Release: version 0.1.2 -> 0.2.0 (minor bump: new features, no breaking changes to tool schemas).
 Each part below was its own commit on main. Tests: 46 -> 57.
@@ -144,7 +209,7 @@ How:
     a transaction). Folding metrics keeps `estimated_tokens_saved` in `status` unchanged.
 
 
-4. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
+5. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 ---------------------------------------------------
 What:
   - Added CLAUDE.md (project memory for Claude Code).
@@ -166,7 +231,7 @@ How:
   - No code changes. Shipped as part of v0.2.0.
 
 
-5. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
+6. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
 ------------------------------------------------------------
 What:
   - Path confinement tightened (files.py, server.py): reject other drives, UNC paths, NUL bytes;
@@ -188,7 +253,7 @@ How:
   - Commits 0c5d177 (security), ec9c22d (manual), 9665569 (tutorial).
 
 
-6. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
+7. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
 ------------------------------------------------------------
 What:
   - Behavior-preserving cleanup in 20 commits tagged optimize(F-NNN): shared helpers for CLI
@@ -201,7 +266,7 @@ How:
   - Commits a040d6b .. 599021d, then 960464a bumped the version to 0.1.1.
 
 
-7. v0.1.0 — RELEASE HARDENING (2026-12-03)
+8. v0.1.0 — RELEASE HARDENING (2026-12-03)
 -------------------------------------------------
 What:
   - Hardened security, cross-platform hooks, hybrid recall, and compaction.
@@ -211,7 +276,7 @@ How:
   - Commit b0fdc88.
 
 
-8. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
+9. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
 -----------------------------------------------
 What:
   - Repository created; full MCP server implemented: four tools, SQLite FTS5 + sqlite-vec store,

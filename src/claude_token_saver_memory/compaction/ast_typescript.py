@@ -135,6 +135,8 @@ class _Formatter:
             return self.variable_decl(node, indent)
         if ntype in _MODULE_DECLS:
             return self.module_decl(node, indent, depth)
+        if ntype in {"if_statement", "try_statement"}:
+            return self.compound(node, indent, depth)
         if ntype == "expression_statement" and node.named_children:  # type: ignore[attr-defined]
             inner = node.named_children[0]  # type: ignore[attr-defined]
             if inner.type in _MODULE_DECLS:
@@ -186,6 +188,58 @@ class _Formatter:
             return [f"{indent}{header} {{", f"{inner_indent}...", f"{indent}}}"]
         inner = self.block(list(body.named_children), inner_indent, depth + 1)
         return [f"{indent}{header} {{", *(inner or [f"{inner_indent}..."]), f"{indent}}}"]
+
+    def _compound_parts(self, node: object) -> list[tuple[str, object]]:
+        """(header, statement_block) pairs for if/else-if/else or try/catch/finally."""
+        parts: list[tuple[str, object]] = []
+        if node.type == "if_statement":  # type: ignore[attr-defined]
+            current: object | None = node
+            prefix = ""
+            while current is not None and current.type == "if_statement":  # type: ignore[attr-defined]
+                cons = current.child_by_field_name("consequence")  # type: ignore[attr-defined]
+                if cons is None or cons.type != "statement_block":
+                    return []
+                head = self.one_line(self.span(current.start_byte, cons.start_byte), 200)  # type: ignore[attr-defined]
+                parts.append((f"{prefix}{head}", cons))
+                alt = current.child_by_field_name("alternative")  # type: ignore[attr-defined]
+                inner = alt.named_children[0] if alt is not None and alt.named_children else None
+                if inner is not None and inner.type == "statement_block":
+                    parts.append(("else", inner))
+                    break
+                current, prefix = inner, "else "
+            return parts
+        body = node.child_by_field_name("body")  # type: ignore[attr-defined]
+        if body is None:
+            return []
+        parts.append(("try", body))
+        handler = node.child_by_field_name("handler")  # type: ignore[attr-defined]
+        handler_body = handler.child_by_field_name("body") if handler is not None else None
+        if handler_body is not None:
+            parts.append((self.one_line(self.span(handler.start_byte, handler_body.start_byte), 200), handler_body))
+        finalizer = node.child_by_field_name("finalizer")  # type: ignore[attr-defined]
+        final_body = finalizer.child_by_field_name("body") if finalizer is not None else None
+        if final_body is not None:
+            parts.append(("finally", final_body))
+        return parts
+
+    def compound(self, node: object, indent: str, depth: int) -> list[str]:
+        """Keep if/try blocks that contain declarations (e.g. `if (typeof window !== "undefined")`);
+        drop them when they hold nothing worth outlining."""
+        if depth >= MAX_AST_DEPTH:
+            return []
+        inner_indent = indent + "  "
+        rendered = [
+            (head, self.block(list(block.named_children), inner_indent, depth + 1))  # type: ignore[attr-defined]
+            for head, block in self._compound_parts(node)
+        ]
+        if not any(body for _, body in rendered):
+            return []
+        out: list[str] = []
+        for idx, (head, body) in enumerate(rendered):
+            out.append(f"{indent}{'' if idx == 0 else '} '}{head} {{")
+            out.extend(body or [f"{inner_indent}..."])
+        out.append(f"{indent}}}")
+        return out
 
     # -- class members ------------------------------------------------------------------------
 

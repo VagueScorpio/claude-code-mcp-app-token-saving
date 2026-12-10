@@ -9,7 +9,7 @@ and shrinks big inputs (Python files, test logs, git diffs) before they enter th
 Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
 (short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
 
-- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.2**
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.3**
 - Python >= 3.11, managed with `uv`, built with Hatchling
 - Targets: **Windows (primary)** and **Linux**. Every change must work on both.
 - Originally built with Gemini Antigravity; now maintained in Claude Code.
@@ -19,7 +19,7 @@ Think of it as a filing cabinet next to the desk: Claude keeps only index cards 
 ```bash
 uv sync --group dev                       # install deps + dev tools
 uv run ruff check src tests               # lint (must pass)
-uv run pytest                             # 67 tests, ~1 s, fully offline
+uv run pytest                             # 86 tests, ~2 s, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
@@ -62,25 +62,31 @@ docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, H
    dedup cosine >= 0.92. Change them there only.
 3. **Hooks never block Claude Code.** `hook session-start` and `hook pre-compact` always exit 0 and
    write warnings to stderr. SessionStart prints JSON to stdout only when there is content.
-   Hooks use `NullEmbeddingProvider` so they start in milliseconds (no ONNX load).
+   Hooks use `NullEmbeddingProvider`, and the hook path must not import `mcp`, `numpy`, `fastembed`
+   or tree-sitter (`cli.py` imports those lazily; `test_hooks.py` checks it). A run takes ~70-110 ms.
 4. **Cross-platform**: hash files with `files.compute_file_sha256` (CRLF/LF give the same hash);
    store paths as POSIX relative paths via `normalize_rel_path`; open text with `encoding="utf-8"`;
    call `configure_utf8_stdio()` at every entry point; build shell commands with `_quote_args`
    (`list2cmdline` on Windows, `shlex.quote` on POSIX). No `.sh` / `.ps1` scripts.
 5. **Path confinement**: any file read must go through `resolve_project_path` and, in the server,
    `_is_path_allowed` against `allowed_roots`. Reject `..` escapes, other drives, UNC paths, NUL bytes.
+   A tool's `cwd` is checked against the roots before it is used (`_context_and_store`).
 6. **SQL safety**: parameters only. FTS queries go through `build_fts_query` (quotes every token).
    Writes use `_write_tx` (`BEGIN IMMEDIATE`). One short-lived connection per operation.
 7. **Graceful fallback chain** for search: sqlite-vec -> NumPy cosine over BLOBs -> FTS5 only -> recent.
    Missing sqlite-vec, fastembed, or network must never raise to the user.
 8. **`task_state` is delta-only**: a new task_state retires (is_active=0) the previous one on that branch.
 9. **Bootstrap text is untrusted**: run summaries through `_sanitize_bootstrap_text`, escape the branch attr.
-10. **Installer edits user files safely**: back up to `.json.bak`, atomic write (temp + `os.replace`),
-    idempotent (removes its own old entries first), CLAUDE.md block between the
+10. **Installer edits user files safely**: back up to `.json.bak` (first backup kept as `.json.bak.orig`),
+    atomic write (temp + `os.replace`), idempotent (removes only its own commands, never another
+    tool's hook that shares an entry), CLAUDE.md block between the
     `<!-- claude-token-saver-memory:start/end -->` markers.
 11. **Schema changes go through migrations** (`db/schema.py`): never edit `CORE_SCHEMA_SQL` for an
     existing table; add a numbered step to `MIGRATIONS` and raise `SCHEMA_VERSION`
     (stored in `PRAGMA user_version`). A newer DB is refused with `SchemaVersionError`. Recipe 4.
+12. **Tools return error dicts**: decorate each tool with `_errors_as_dict` (server.py); the CLI turns
+    the same error types into one `error: ...` line and exit 1. Changing outline output means
+    bumping `SKELETON_FORMAT` in `compaction/router.py` (cache key `<language>:v<N>:<sha256>`).
 
 ## Conventions
 

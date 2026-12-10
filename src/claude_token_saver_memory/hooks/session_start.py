@@ -29,7 +29,7 @@ def handle_session_start(
     if not db_path.exists():
         return {}
 
-    # Use NullEmbeddingProvider so SessionStart stays <30ms with zero ONNX load.
+    # NullEmbeddingProvider: no ONNX load, so the hook finishes in well under 100-200 ms.
     store = MemoryStore(
         db_path=db_path,
         embedder=NullEmbeddingProvider(),
@@ -54,8 +54,8 @@ def handle_session_start(
 
 def run_session_start_cli(config: Config | None = None) -> int:
     """Read Claude Code hook JSON from stdin and write SessionStart output to stdout."""
-    payload = read_hook_stdin_json()
     try:
+        payload = read_hook_stdin_json()
         output = handle_session_start(payload, config=config)
         if output:
             sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")

@@ -102,15 +102,16 @@ claude-token-saver-memory doctor --warmup
 ```
 
 **What happens:**
-- It checks SQLite search (`sqlite_fts5`), vector search (`sqlite_vec`), the Python code shrinker (`tree_sitter_python`), and downloads the ~33 MB offline embedding model (`BAAI/bge-small-en-v1.5`).
+- It checks SQLite search (`sqlite_fts5`), vector search (`sqlite_vec`), the code shrinkers for Python (`tree_sitter_python`) and TypeScript/JavaScript (`tree_sitter_typescript`), and downloads the ~33 MB offline embedding model (`BAAI/bge-small-en-v1.5`).
 
 **What you should see (JSON output):**
 ```json
 {
-  "version": "0.2.2",
+  "version": "0.2.3",
   "sqlite_fts5": true,
   "sqlite_vec": true,
   "tree_sitter_python": true,
+  "tree_sitter_typescript": true,
   "fastembed_installed": true,
   "fastembed_warmup": true
 }
@@ -248,7 +249,7 @@ You can customize behavior using environment variables:
 | --- | --- |
 | Run with **zero** AI embedding model (pure fast keyword search, 100% offline) | `CLAUDE_MEMORY_DISABLE_EMBEDDINGS=1` |
 | Store your memory `.db` files in a custom folder | `CLAUDE_MEMORY_DIR=/path/to/folder` |
-| Allow `compact_artifact` to read files across multiple sibling folders | `CLAUDE_MEMORY_ALLOWED_ROOTS=/dir1:/dir2` *(use `;` on Windows)* |
+| Allow the memory tools (`cwd`) and `compact_artifact` to work across multiple sibling folders | `CLAUDE_MEMORY_ALLOWED_ROOTS=/dir1:/dir2` *(use `;` on Windows)* |
 | Share one memory DB across two different checkouts of the same trusted Git remote | `CLAUDE_MEMORY_SHARE_BY_REMOTE=1` |
 
 *(If you change an environment variable, restart Claude Code so the MCP server picks it up.)*

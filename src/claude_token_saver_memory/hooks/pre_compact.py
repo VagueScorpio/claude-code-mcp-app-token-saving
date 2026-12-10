@@ -224,8 +224,8 @@ def handle_pre_compact(
 
 def run_pre_compact_cli(config: Config | None = None) -> int:
     """Read Claude Code PreCompact hook JSON from stdin and flush state to SQLite."""
-    payload = read_hook_stdin_json()
     try:
+        payload = read_hook_stdin_json()
         res = handle_pre_compact(payload, config=config)
         sys.stderr.write(
             f"[claude-token-saver-memory] pre-compact: {res.get('status')} "
