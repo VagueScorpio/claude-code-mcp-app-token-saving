@@ -6,16 +6,41 @@ Entries before v0.2.0 were reconstructed from git history on 2026-12-10.
 
 TABLE OF CONTENTS
 -----------------
-1. v0.2.1 — Schema versioning and migrations (2026-12-10)
-2. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
-3. v0.2.0 — Claude Code takeover files (2026-12-10)
-4. v0.1.2 — Security hardening and documentation (2026-12-06)
-5. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
-6. v0.1.0 — Release hardening (2026-12-03)
-7. v0.1.0 — Initial implementation (2026-12-03)
+1. v0.2.2 — prune --all (2026-12-10)
+2. v0.2.1 — Schema versioning and migrations (2026-12-10)
+3. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
+4. v0.2.0 — Claude Code takeover files (2026-12-10)
+5. v0.1.2 — Security hardening and documentation (2026-12-06)
+6. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
+7. v0.1.0 — Release hardening (2026-12-03)
+8. v0.1.0 — Initial implementation (2026-12-03)
 
 
-1. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
+1. v0.2.2 — PRUNE --ALL (2026-12-10)
+------------------------------------
+What:
+  - `claude-token-saver-memory prune --all [--days N] [--dry-run]` cleans every project database
+    in CLAUDE_MEMORY_DIR (default ~/.claude/mcp-memory) in one run.
+  - Only files named like the tool's own databases (16 hex characters + `.db`) are opened; any
+    other file in the folder is left alone.
+  - A database that fails (damaged, locked, or upgraded by a newer release) is listed with an
+    `error`; the rest are still cleaned and the command exits 1.
+  - Output: memory_dir, databases_found, databases_failed, totals (incl. bytes_freed), and a
+    per-database list. `--all` and `--cwd` cannot be combined (argparse exits 2).
+  - `--days` below 0 is now rejected (exit 2) before anything is opened, in both modes.
+  - 3 new tests (tests/test_prune.py): all DBs cleaned and foreign file untouched; one bad DB
+    reported while the other is cleaned; missing memory dir and option conflicts.
+  - README, USER_MANUAL, BLUEPRINT, CLAUDE.md, HANDOFF updated.
+Why:
+  - With many repositories, cleaning one at a time meant visiting each repo folder.
+How:
+  - cli.py: shared _prune_db() helper used by both modes; new _cmd_prune_all() loops over the
+    matching files in sorted order. Uses the existing MemoryStore.prune(); no store changes.
+  - Opening an older database applies pending schema upgrades (v0.2.1), even in dry-run; memory
+    data is never changed by that.
+
+
+2. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
 --------------------------------------------------------
 What:
   - db/schema.py: every memory database now records its layout version in SQLite's built-in
@@ -41,7 +66,7 @@ How:
     Hooks still exit 0 (the error goes to stderr).
 
 
-2. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
+3. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
 -------------------------------------------
 Release: version 0.1.2 -> 0.2.0 (minor bump: new features, no breaking changes to tool schemas).
 Each part below was its own commit on main. Tests: 46 -> 57.
@@ -113,7 +138,7 @@ How:
     a transaction). Folding metrics keeps `estimated_tokens_saved` in `status` unchanged.
 
 
-3. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
+4. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 ---------------------------------------------------
 What:
   - Added CLAUDE.md (project memory for Claude Code).
@@ -135,7 +160,7 @@ How:
   - No code changes. Shipped as part of v0.2.0.
 
 
-4. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
+5. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
 ------------------------------------------------------------
 What:
   - Path confinement tightened (files.py, server.py): reject other drives, UNC paths, NUL bytes;
@@ -157,7 +182,7 @@ How:
   - Commits 0c5d177 (security), ec9c22d (manual), 9665569 (tutorial).
 
 
-5. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
+6. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
 ------------------------------------------------------------
 What:
   - Behavior-preserving cleanup in 20 commits tagged optimize(F-NNN): shared helpers for CLI
@@ -170,7 +195,7 @@ How:
   - Commits a040d6b .. 599021d, then 960464a bumped the version to 0.1.1.
 
 
-6. v0.1.0 — RELEASE HARDENING (2026-12-03)
+7. v0.1.0 — RELEASE HARDENING (2026-12-03)
 -------------------------------------------------
 What:
   - Hardened security, cross-platform hooks, hybrid recall, and compaction.
@@ -180,7 +205,7 @@ How:
   - Commit b0fdc88.
 
 
-7. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
+8. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
 -----------------------------------------------
 What:
   - Repository created; full MCP server implemented: four tools, SQLite FTS5 + sqlite-vec store,

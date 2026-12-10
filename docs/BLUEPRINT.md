@@ -1,7 +1,7 @@
 # Blueprint — claude-token-saver-memory
 
 A build prompt for Claude Code. It describes the project well enough to rebuild it from scratch,
-or to extend it without breaking its design. It was reverse-engineered from the v0.1.2 code, updated for v0.2.1
+or to extend it without breaking its design. It was reverse-engineered from the v0.1.2 code, updated for v0.2.2
 (originally written with Gemini Antigravity). Every rule that affects the build is written here,
 because the person running this prompt may not have any other context.
 
@@ -244,7 +244,7 @@ or returns the command to run manually.
 | `hook session-start` / `hook pre-compact` | Hook entry points (section 10). |
 | `install [--claude-md] [--register-mcp] [--uninstall] [--settings-path P] [--claude-md-path P]` | Set up Claude Code. |
 | `status [--cwd DIR]` | Project root, hash, branch, DB path, counts by category, embeddings, cache entries, estimated tokens saved. |
-| `prune [--days 30] [--dry-run] [--cwd DIR]` | Delete retired memories (and their embeddings/vectors) and cache rows older than N days; replace old metric rows with one summed row per event_type (totals preserved); VACUUM. Never touches active memories. |
+| `prune [--days 30] [--dry-run] [--cwd DIR \| --all]` | Delete retired memories (and their embeddings/vectors) and cache rows older than N days; replace old metric rows with one summed row per event_type (totals preserved); VACUUM. Never touches active memories. `--all` runs this on every `<16 hex>.db` in the memory dir (other files untouched), reports per-DB results and totals, continues past a failing DB, and exits 1 if any failed. |
 | `doctor [--warmup]` | Check FTS5, sqlite-vec, tree-sitter Python and TypeScript grammars, fastembed; `--warmup` downloads/loads the model. |
 
 Every entry point forces UTF-8 on stdin/stdout/stderr (Windows consoles default to cp1252).
@@ -293,7 +293,7 @@ security hardening, and store/search. Cover every rule in section 13 with a test
 
 - Docs: `README.md` (quickstart), `docs/DESIGN.md`, `docs/USER_MANUAL.md`, `docs/TUTORIAL_ELI5.md`,
   this blueprint, `docs/HANDOFF.md`, and the root `CLAUDE.md`.
-- Version lives in `pyproject.toml` and `__init__.py` (currently 0.2.1; the owner chose not to reset to 1.0).
+- Version lives in `pyproject.toml` and `__init__.py` (currently 0.2.2; the owner chose not to reset to 1.0).
   Raise it with each change and log it in `CHANGELOG.txt`.
 - For a downloadable release, produce `claude-token-saver-memory-vX.Y.Z.zip` of every project file.
 

@@ -77,7 +77,7 @@ claude mcp add -s user claude-token-saver-memory -- claude-token-saver-memory se
 | `claude-token-saver-memory hook pre-compact` | Extracts unsaved state deltas and file hashes from the transcript JSONL before `/compact`. |
 | `claude-token-saver-memory install` | Safely backs up and updates `~/.claude/settings.json` with hooks (add `--claude-md`, `--register-mcp`, or `--uninstall`). |
 | `claude-token-saver-memory status` | Shows active memories, cache counts, and estimated tokens saved for the current repo. |
-| `claude-token-saver-memory prune [--days 30] [--dry-run]` | Deletes retired memories and old cache rows, folds old savings records into totals, and shrinks the DB. Active memories are never touched. |
+| `claude-token-saver-memory prune [--days 30] [--dry-run] [--all]` | Deletes retired memories and old cache rows, folds old savings records into totals, and shrinks the DB. Active memories are never touched. `--all` cleans every project's database in `CLAUDE_MEMORY_DIR`. |
 | `claude-token-saver-memory doctor [--warmup]` | Verifies FTS5, `sqlite-vec`, `tree-sitter-python`, `tree-sitter-typescript`, and ONNX embeddings. |
 
 ## Environment Variables

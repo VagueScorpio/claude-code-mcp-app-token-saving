@@ -1,7 +1,7 @@
 # Handoff — Gemini Antigravity → Claude Code
 
 Takeover notes, first written 2026-12-10 after a full read of the v0.1.2 code, updated for v0.2.0
-and v0.2.1. Think of this as the note a mechanic leaves on the clipboard: what state the car
+through v0.2.2. Think of this as the note a mechanic leaves on the clipboard: what state the car
 is in, what was just fixed, and what still rattles.
 
 ## Current state (v0.2.0)
@@ -10,7 +10,7 @@ is in, what was just fixed, and what still rattles.
 | --- | --- |
 | `uv sync --group dev` | OK |
 | `uv run ruff check src tests` | All checks passed |
-| `uv run pytest` | 64 passed in ~1 s, offline |
+| `uv run pytest` | 67 passed in ~1 s, offline |
 | `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter Python + TypeScript, fastembed all true |
 
 - No Gemini/Antigravity-specific files are in the repo (no `GEMINI.md`, `.agent/`, `AGENTS.md`).
@@ -21,7 +21,7 @@ is in, what was just fixed, and what still rattles.
 - GitHub Actions passed on Windows and Ubuntu for Python 3.11, 3.12 and 3.13 (run for commit
   3c76019, which holds all v0.2.0 code; the release commit only changed version numbers and docs).
 
-## Done since the takeover (v0.2.0, v0.2.1)
+## Done since the takeover (v0.2.0 – v0.2.2)
 
 | Former issue / step | What was done |
 | --- | --- |
@@ -30,6 +30,7 @@ is in, what was just fixed, and what still rattles.
 | README env-var table incomplete | All five env vars listed. |
 | CI vs. classifiers (3.13) | Python 3.13 added to CI. |
 | No old-memory cleanup | New `prune` command. |
+| `prune` only one repo at a time (v0.2.2) | `prune --all` cleans every project DB in the memory dir. |
 | No schema migrations (v0.2.1) | `PRAGMA user_version` + numbered steps in `db/schema.py` `MIGRATIONS`; newer DBs refused. |
 
 ## Open issues and gaps
@@ -41,13 +42,10 @@ is in, what was just fixed, and what still rattles.
 3. **Minified bundles are not outlined.** A one-line minified `.js` file has no declarations to
    keep, so it falls back to the generic outline and is simply cut at the token budget.
 4. **Other languages** (Go, Rust, C#, Java, ...) still use the regex outline.
-5. **`prune` works on one repository at a time** (the one at `--cwd`). There is no "all
-   databases" option yet.
 
 ## Suggested next steps (ask the owner before starting any)
 
 1. Add the next language outline the owner uses most (C# or Go are likely candidates).
-2. Optional: `prune --all` to clean every database under `CLAUDE_MEMORY_DIR`.
 
 ## Where to look
 

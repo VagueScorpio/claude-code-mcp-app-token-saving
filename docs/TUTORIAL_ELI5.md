@@ -86,7 +86,7 @@ Now let's download the tool from GitHub and install it onto your computer so you
    ```
    **What you should see:**
    ```text
-   claude-token-saver-memory 0.2.1
+   claude-token-saver-memory 0.2.2
    ```
    *(Tip: If your terminal says "command not found", close and reopen your terminal, or run `uv tool update-shell` and reopen it.)*
 
@@ -107,7 +107,7 @@ claude-token-saver-memory doctor --warmup
 **What you should see (JSON output):**
 ```json
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "sqlite_fts5": true,
   "sqlite_vec": true,
   "tree_sitter_python": true,

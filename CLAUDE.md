@@ -9,7 +9,7 @@ and shrinks big inputs (Python files, test logs, git diffs) before they enter th
 Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
 (short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
 
-- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.1**
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.2**
 - Python >= 3.11, managed with `uv`, built with Hatchling
 - Targets: **Windows (primary)** and **Linux**. Every change must work on both.
 - Originally built with Gemini Antigravity; now maintained in Claude Code.
@@ -19,11 +19,11 @@ Think of it as a filing cabinet next to the desk: Claude keeps only index cards 
 ```bash
 uv sync --group dev                       # install deps + dev tools
 uv run ruff check src tests               # lint (must pass)
-uv run pytest                             # 64 tests, ~1 s, fully offline
+uv run pytest                             # 67 tests, ~1 s, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
-uv run claude-token-saver-memory prune --dry-run   # what cleanup would remove
+uv run claude-token-saver-memory prune --dry-run   # what cleanup would remove (add --all for every project)
 ```
 
 CI (`.github/workflows/ci.yml`): Windows + Ubuntu, Python 3.11, 3.12 and 3.13 — ruff, pytest, doctor.

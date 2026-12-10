@@ -112,3 +112,85 @@ def test_prune_cli_reports_json(
     out = run("--days", "0", "--dry-run")
     assert out["dry_run"] is True
     assert "db_bytes_after" in out
+
+
+def _run_cli(*args: str) -> tuple[int, dict]:
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = main(["prune", *args])
+    return code, json.loads(buf.getvalue())
+
+
+def test_prune_all_cleans_every_project_db_and_skips_foreign_files(
+    tmp_path: Path, embedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mem_dir = tmp_path / "mem"
+    mem_dir.mkdir()
+    monkeypatch.setenv("CLAUDE_MEMORY_DIR", str(mem_dir))
+
+    db_a, db_b = mem_dir / ("a" * 16 + ".db"), mem_dir / ("0123456789abcdef.db")
+    for db in (db_a, db_b):
+        _seed(MemoryStore(db_path=db, embedder=embedder), tmp_path)
+    foreign = mem_dir / "notes.db"
+    with contextlib.closing(sqlite3.connect(foreign)) as conn:
+        conn.execute("CREATE TABLE t (x)")
+        conn.commit()
+    foreign_bytes = foreign.read_bytes()
+
+    code, dry = _run_cli("--all", "--dry-run")
+    assert code == 0
+    assert dry["databases_found"] == 2
+    assert dry["totals"]["retired_memories_deleted"] == 2
+    assert dry["totals"]["bytes_freed"] == 0
+
+    code, out = _run_cli("--all")
+    assert code == 0
+    assert out["databases_failed"] == 0
+    assert [Path(d["db_path"]).name for d in out["databases"]] == sorted([db_a.name, db_b.name])
+    assert out["totals"] == {
+        "retired_memories_deleted": 2,
+        "cached_artifacts_deleted": 2,
+        "metric_rows_folded": 4,
+        "bytes_freed": out["totals"]["bytes_freed"],
+    }
+    assert foreign.read_bytes() == foreign_bytes  # never opened
+
+    code, again = _run_cli("--all")
+    assert again["totals"]["retired_memories_deleted"] == 0
+
+
+def test_prune_all_reports_a_bad_db_and_continues(
+    tmp_path: Path, embedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mem_dir = tmp_path / "mem"
+    mem_dir.mkdir()
+    monkeypatch.setenv("CLAUDE_MEMORY_DIR", str(mem_dir))
+    good = mem_dir / ("b" * 16 + ".db")
+    _seed(MemoryStore(db_path=good, embedder=embedder), tmp_path)
+    newer = mem_dir / ("c" * 16 + ".db")
+    MemoryStore(db_path=newer, embedder=embedder).get_stats()
+    with contextlib.closing(sqlite3.connect(newer)) as conn:
+        conn.execute("PRAGMA user_version = 99")
+        conn.commit()
+
+    code, out = _run_cli("--all")
+    assert code == 1
+    assert out["databases_failed"] == 1
+    by_name = {Path(d["db_path"]).name: d for d in out["databases"]}
+    assert "SchemaVersionError" in by_name[newer.name]["error"]
+    assert by_name[good.name]["retired_memories_deleted"] == 1
+
+
+def test_prune_all_with_missing_memory_dir_and_option_conflicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_MEMORY_DIR", str(tmp_path / "does-not-exist"))
+    code, out = _run_cli("--all")
+    assert code == 0
+    assert out["databases_found"] == 0
+    assert not (tmp_path / "does-not-exist").exists()
+
+    with pytest.raises(SystemExit) as exc:
+        main(["prune", "--all", "--cwd", str(tmp_path)])
+    assert exc.value.code == 2
+    assert main(["prune", "--all", "--days", "-1"]) == 2

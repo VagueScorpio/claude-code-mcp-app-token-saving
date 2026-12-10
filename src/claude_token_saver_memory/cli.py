@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import json
 import platform
+import re
 import shutil
 import sqlite3
 import sys
@@ -50,20 +51,65 @@ def _cmd_status(cwd: str | None) -> int:
     return _print_json({**stats, **base})
 
 
-def _cmd_prune(cwd: str | None, days: int, dry_run: bool) -> int:
+_PROJECT_DB_RE = re.compile(r"^[0-9a-f]{16}\.db$")
+_PRUNE_COUNT_KEYS = ("retired_memories_deleted", "cached_artifacts_deleted", "metric_rows_folded")
+
+
+def _prune_db(db_path: Path, days: int, dry_run: bool) -> dict[str, Any]:
+    store = MemoryStore(db_path=db_path, embedder=NullEmbeddingProvider())
+    before = db_path.stat().st_size
+    result = store.prune(older_than_days=days, dry_run=dry_run)
+    return {**result, "db_bytes_before": before, "db_bytes_after": db_path.stat().st_size}
+
+
+def _cmd_prune(cwd: str | None, days: int, dry_run: bool, all_dbs: bool) -> int:
+    if days < 0:
+        print("error: --days must be 0 or more", file=sys.stderr)
+        return 2
     cfg = Config.from_env()
+    if all_dbs:
+        return _cmd_prune_all(cfg, days, dry_run)
     ctx = detect_project_context(cwd)
     db_path = cfg.db_path_for(ctx.project_hash, create_dir=False)
     base: dict[str, Any] = {"project_root": str(ctx.root), "db_path": str(db_path)}
     if not db_path.exists():
         return _print_json({**base, "db_exists": False})
-    if days < 0:
-        print("error: --days must be 0 or more", file=sys.stderr)
-        return 2
-    store = MemoryStore(db_path=db_path, embedder=NullEmbeddingProvider())
-    before = db_path.stat().st_size
-    result = store.prune(older_than_days=days, dry_run=dry_run)
-    return _print_json({**base, **result, "db_bytes_before": before, "db_bytes_after": db_path.stat().st_size})
+    return _print_json({**base, **_prune_db(db_path, days, dry_run)})
+
+
+def _cmd_prune_all(cfg: Config, days: int, dry_run: bool) -> int:
+    """Prune every project database in the memory directory; one failure doesn't stop the rest."""
+    db_paths = (
+        sorted(p for p in cfg.memory_dir.iterdir() if p.is_file() and _PROJECT_DB_RE.match(p.name))
+        if cfg.memory_dir.is_dir()
+        else []
+    )
+    results: list[dict[str, Any]] = []
+    totals: dict[str, int] = dict.fromkeys((*_PRUNE_COUNT_KEYS, "bytes_freed"), 0)
+    errors = 0
+    for db_path in db_paths:
+        try:
+            res = _prune_db(db_path, days, dry_run)
+        except Exception as exc:  # report and keep going (corrupt file, newer schema, locked)
+            errors += 1
+            results.append({"db_path": str(db_path), "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        for key in _PRUNE_COUNT_KEYS:
+            totals[key] += int(res[key])
+        totals["bytes_freed"] += max(0, res["db_bytes_before"] - res["db_bytes_after"])
+        results.append({"db_path": str(db_path), **res})
+    _print_json(
+        {
+            "memory_dir": str(cfg.memory_dir),
+            "dry_run": dry_run,
+            "older_than_days": days,
+            "databases_found": len(db_paths),
+            "databases_failed": errors,
+            "totals": totals,
+            "databases": results,
+        }
+    )
+    return 1 if errors else 0
 
 
 def _cmd_doctor(warmup: bool) -> int:
@@ -144,7 +190,12 @@ def build_parser() -> argparse.ArgumentParser:
         "prune",
         help="Delete retired memories and old cache rows; fold old metrics (keeps totals).",
     )
-    prune_p.add_argument("--cwd", type=str, default=None)
+    prune_scope = prune_p.add_mutually_exclusive_group()
+    prune_scope.add_argument("--cwd", type=str, default=None, help="Repository to prune (default: current).")
+    prune_scope.add_argument(
+        "--all", dest="all_dbs", action="store_true",
+        help="Prune every project database in the memory directory.",
+    )
     prune_p.add_argument("--days", type=int, default=30, help="Only touch rows older than this.")
     prune_p.add_argument("--dry-run", action="store_true", help="Show counts; change nothing.")
 
@@ -181,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "status":
         return _cmd_status(args.cwd)
     if args.command == "prune":
-        return _cmd_prune(args.cwd, args.days, args.dry_run)
+        return _cmd_prune(args.cwd, args.days, args.dry_run, args.all_dbs)
     if args.command == "doctor":
         return _cmd_doctor(args.warmup)
     return 1

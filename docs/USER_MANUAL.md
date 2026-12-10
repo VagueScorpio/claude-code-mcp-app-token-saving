@@ -2,9 +2,9 @@
 
 - **Software Name:** `claude-token-saver-memory`
 - **Document Type:** User Manual
-- **Software Version:** `0.2.1`
+- **Software Version:** `0.2.2`
 - **Documentation Date:** 2026-12-06
-- **Applicable Software Version:** `0.2.1` (Python 3.11+ cross-platform release for Windows and Linux)
+- **Applicable Software Version:** `0.2.2` (Python 3.11+ cross-platform release for Windows and Linux)
 
 ---
 
@@ -24,7 +24,7 @@ This manual is the complete user guide for `claude-token-saver-memory`. It teach
 - How to solve common errors and run end-to-end workflows from start to finish.
 
 ### Scope Limitations
-- This manual documents only verified behavior present in `claude-token-saver-memory` `0.2.1`.
+- This manual documents only verified behavior present in `claude-token-saver-memory` `0.2.2`.
 - `claude-token-saver-memory` is a **command-line application and local stdio MCP server**; it does **not** have a graphical user interface (GUI), web dashboard, cloud sync service, or user account system.
 - Behavior inside Anthropic's Claude Code CLI itself (outside the hook JSON contract and `claude mcp add` command) is external to this software and is noted where verification was not possible in this environment.
 
@@ -103,7 +103,7 @@ For local development from source:
 uv sync --group dev
 uv run claude-token-saver-memory --version
 ```
-**Expected result:** `claude-token-saver-memory 0.2.1`.
+**Expected result:** `claude-token-saver-memory 0.2.2`.
 
 ### Step 3: Verify Your Environment and Pre-Warm Offline Embeddings
 Run the built-in diagnostic command:
@@ -164,7 +164,7 @@ Invoked as `claude-token-saver-memory <command> [options]` or `python -m claude_
 
 | Command | Purpose | Output Format |
 | --- | --- | --- |
-| `--version` | Prints `claude-token-saver-memory 0.2.1` and exits. | Plain text (`stdout`) |
+| `--version` | Prints `claude-token-saver-memory 0.2.2` and exits. | Plain text (`stdout`) |
 | `--help` / `-h` | Displays top-level or subcommand usage help. | Plain text (`stdout`) |
 | `serve` | Runs the blocking `stdio` MCP server (used by Claude Code). | MCP JSON-RPC (`stdio`), warnings on `stderr` |
 | `hook session-start` | Reads hook JSON from `stdin` and outputs `<session-bootstrap>` JSON. | JSON (`stdout`), warnings on `stderr` |
@@ -172,7 +172,7 @@ Invoked as `claude-token-saver-memory <command> [options]` or `python -m claude_
 | `install` | Installs/updates hooks, optional `CLAUDE.md` block, and optional MCP registration (or removes hooks with `--uninstall`). | Formatted JSON (`stdout`) |
 | `status` | Reports active memories, cache counts, and estimated tokens saved for a repo. | Formatted JSON (`stdout`) |
 | `doctor` | Checks FTS5, `sqlite-vec`, `tree-sitter-python`, `tree-sitter-typescript`, `fastembed`, `git`, and `claude`. | Formatted JSON (`stdout`) |
-| `prune` | Deletes retired memories and old cache rows, folds old savings records into totals, then shrinks the DB (`--days`, `--dry-run`, `--cwd`). | Formatted JSON (`stdout`) |
+| `prune` | Deletes retired memories and old cache rows, folds old savings records into totals, then shrinks the DB (`--days`, `--dry-run`, `--cwd`, or `--all` for every project). | Formatted JSON (`stdout`) |
 
 ### B. MCP Tool Interface (Used by Claude Code)
 When `serve` runs, `FastMCP` registers exactly four concise tools:
@@ -366,13 +366,15 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
 ### `claude-token-saver-memory doctor [--warmup]`
 - **Purpose:** Prints a JSON diagnostic report verifying `version`, `platform`, `python`, `memory_dir`, `embed_model`, `git_available`, `claude_cli_available`, `sqlite_fts5`, `sqlite_vec`, `tree_sitter_python`, `tree_sitter_typescript`, `fastembed_installed`, and (with `--warmup`) `fastembed_warmup`.
 
-### `claude-token-saver-memory prune [--days N] [--dry-run] [--cwd <DIR>]`
+### `claude-token-saver-memory prune [--days N] [--dry-run] [--cwd <DIR> | --all]`
 - **Purpose:** Housekeeping for one repository's memory database (since v0.2.0). Think of it as emptying the recycle bin: it only removes things already thrown away.
 - **What it removes** (rows older than `--days`, default `30`): retired memories (`is_active = 0`, for example task states replaced by newer ones) with their embeddings, and outline-cache entries (they are rebuilt on demand).
 - **What it keeps:** every active memory. Old savings records are folded into one summed row per event type, so `status` still shows the same `estimated_tokens_saved`.
 - **After deleting**, it runs SQLite `VACUUM` so the file really shrinks.
 - **Output:** JSON with `dry_run`, `older_than_days`, `retired_memories_deleted`, `cached_artifacts_deleted`, `metric_rows_folded`, `db_bytes_before`, `db_bytes_after` (or `db_exists: false`).
 - **Tip:** run with `--dry-run` first; it only counts and changes nothing.
+- **`--all` (since v0.2.2):** cleans every project's database in the memory folder (`CLAUDE_MEMORY_DIR`, default `~/.claude/mcp-memory`) in one go, instead of only the current repository. It only opens files named like the tool's own databases (16 hex characters + `.db`); anything else in the folder is left alone. If one database cannot be cleaned (for example it was upgraded by a newer release, or is damaged), it is listed with an `error` and the others are still cleaned; the command then exits with code `1`. Output adds `memory_dir`, `databases_found`, `databases_failed`, `totals` (including `bytes_freed`), and a `databases` list with each file's result. `--all` cannot be combined with `--cwd`.
+- **Note:** opening an older database applies any pending automatic upgrade (see Database Tables), even with `--dry-run`. Your memories are never changed by this.
 
 ---
 
@@ -625,6 +627,7 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 | Uninstall hooks | `claude-token-saver-memory install --uninstall` |
 | Check repo memory stats & savings | `claude-token-saver-memory status [--cwd <DIR>]` |
 | Clean up old retired memories (preview first) | `claude-token-saver-memory prune --dry-run` then `prune` |
+| Clean up every project at once | `claude-token-saver-memory prune --all --dry-run` then `prune --all` |
 | Run MCP server (used by Claude Code) | `claude-token-saver-memory serve` |
 
 ### Essential MCP Tools
@@ -664,7 +667,7 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.1`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
-- Directly verified by running `claude-token-saver-memory` `0.1.2` (`--version`, `--help`, subcommand `--help`, `doctor`, `status`), inspecting live `FastMCP._tool_manager._tools` schemas, and executing the 46-test `pytest` suite (`46 passed`) plus `ruff check src tests` (clean): The v0.2.0 and v0.2.1 additions (`cwd` confinement, TypeScript/JavaScript outlines, `prune`, schema migrations) are verified by the automated test suite (64 tests).
+- Directly verified by running `claude-token-saver-memory` `0.1.2` (`--version`, `--help`, subcommand `--help`, `doctor`, `status`), inspecting live `FastMCP._tool_manager._tools` schemas, and executing the 46-test `pytest` suite (`46 passed`) plus `ruff check src tests` (clean): The v0.2.0–v0.2.2 additions (`cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations) are verified by the automated test suite (67 tests).
   - All CLI commands, arguments, and JSON output fields.
   - All 4 MCP tools, parameter types, defaults, validation rules, token caps, deduplication, staleness flags, and AST/log/diff compaction.
   - Workspace confinement (`allowed_roots` / `_bound_root`), `shlex.quote` / `list2cmdline` hook quoting, 64 KiB streaming SHA-256 hashing, 5 MiB compaction cap, `MAX_AST_DEPTH = 32`, `0o700`/`0o600` POSIX permissions, `<session-bootstrap>` tag sanitization, and atomic `settings.json` / `CLAUDE.md` installation and uninstallation.
