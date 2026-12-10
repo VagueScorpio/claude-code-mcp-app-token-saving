@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 from claude_token_saver_memory.config import EMBEDDING_DIM
@@ -90,6 +91,87 @@ CREATE TABLE IF NOT EXISTS token_metrics (
 """
 
 
+# --- Schema versioning --------------------------------------------------------------------------
+#
+# The version is stored in SQLite's built-in header field `PRAGMA user_version`.
+#   0  = a database created before migrations existed (v0.2.0 and earlier); same layout as v1.
+#   1  = CORE_SCHEMA_SQL (the baseline). Never edit CORE_SCHEMA_SQL to change existing tables:
+#        add a migration below instead, so old databases get the same change.
+#
+# To change the schema: write `def _migrate_to_N(conn)`, add it to MIGRATIONS under N, and set
+# SCHEMA_VERSION = N. Each step runs once, in order, inside the same transaction as the version
+# bump, so a failing step changes nothing. Use add_column_if_missing() for new columns.
+
+MigrationFn = Callable[[sqlite3.Connection], None]
+
+SCHEMA_VERSION = 1
+MIGRATIONS: dict[int, MigrationFn] = {
+    1: lambda conn: None,  # baseline: CORE_SCHEMA_SQL already created every v1 object
+}
+
+
+class SchemaVersionError(RuntimeError):
+    """The database was written by a newer claude-token-saver-memory than this one."""
+
+
+def get_schema_version(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+
+def add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, decl: str) -> bool:
+    """Idempotently add a column (for use inside migrations). Returns True if it was added."""
+    if not (table.isidentifier() and column.isidentifier()):
+        raise ValueError(f"Unsafe identifier: {table}.{column}")
+    existing = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column in existing:
+        return False
+    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    return True
+
+
+def migrate_schema(
+    conn: sqlite3.Connection,
+    target: int | None = None,
+    migrations: dict[int, MigrationFn] | None = None,
+) -> int:
+    """Bring the database up to `target` (default SCHEMA_VERSION); return the resulting version.
+
+    Safe when several processes open the same database at once: the version is re-read after
+    taking the write lock, so each step runs exactly once.
+    """
+    target = SCHEMA_VERSION if target is None else target
+    steps = MIGRATIONS if migrations is None else migrations
+    current = get_schema_version(conn)
+    if current > target:
+        raise SchemaVersionError(
+            f"Memory database schema is v{current}, but this claude-token-saver-memory supports "
+            f"up to v{target}. Upgrade the package (uv tool upgrade claude-token-saver-memory)."
+        )
+    if current == target:
+        return current
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        current = get_schema_version(conn)
+        if current > target:
+            raise SchemaVersionError(
+                f"Memory database schema is v{current}, newer than supported v{target}."
+            )
+        for version in range(current + 1, target + 1):
+            step = steps.get(version)
+            if step is None:
+                raise RuntimeError(f"No migration registered for schema v{version}")
+            step(conn)
+            logger.info("Migrated memory database to schema v%d", version)
+        conn.execute(f"PRAGMA user_version = {int(target)}")
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return target
+
+
 def try_load_sqlite_vec(conn: sqlite3.Connection) -> bool:
     """Attempt to load sqlite-vec extension cleanly; return False if unavailable."""
     if not hasattr(conn, "enable_load_extension"):
@@ -113,8 +195,9 @@ def ensure_schema(
     vec_enabled: bool,
     embedding_dim: int = EMBEDDING_DIM,
 ) -> bool:
-    """Create tables, FTS5 triggers, and optional vec0 virtual table."""
+    """Create tables, FTS5 triggers, run pending migrations, and set up the optional vec0 table."""
     conn.executescript(CORE_SCHEMA_SQL)
+    migrate_schema(conn)
     if not vec_enabled:
         return False
 

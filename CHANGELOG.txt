@@ -6,15 +6,42 @@ Entries before v0.2.0 were reconstructed from git history on 2026-12-10.
 
 TABLE OF CONTENTS
 -----------------
-1. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
-2. v0.2.0 — Claude Code takeover files (2026-12-10)
-3. v0.1.2 — Security hardening and documentation (2026-12-06)
-4. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
-5. v0.1.0 — Release hardening (2026-12-03)
-6. v0.1.0 — Initial implementation (2026-12-03)
+1. v0.2.1 — Schema versioning and migrations (2026-12-10)
+2. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
+3. v0.2.0 — Claude Code takeover files (2026-12-10)
+4. v0.1.2 — Security hardening and documentation (2026-12-06)
+5. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
+6. v0.1.0 — Release hardening (2026-12-03)
+7. v0.1.0 — Initial implementation (2026-12-03)
 
 
-1. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
+1. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
+--------------------------------------------------------
+What:
+  - db/schema.py: every memory database now records its layout version in SQLite's built-in
+    `PRAGMA user_version`. New: SCHEMA_VERSION (= 1), MIGRATIONS (numbered upgrade steps),
+    migrate_schema(), add_column_if_missing(), get_schema_version(), SchemaVersionError.
+  - ensure_schema() runs pending migrations every time a database is opened.
+  - `status` output gains `schema_version`.
+  - 7 new tests (tests/test_schema_migrations.py): fresh DB stamped; v0.2.0-era DB upgraded with
+    data kept; a simulated v2 step adds a column once; a failing step rolls everything back; a
+    missing step errors; a newer DB is refused and never downgraded; identifier safety.
+  - SKILL.md Recipe 4 rewritten; CLAUDE.md rule 11; BLUEPRINT section 6; USER_MANUAL; HANDOFF.
+Why:
+  - `CREATE TABLE IF NOT EXISTS` never changes tables that already exist, so the first schema
+    change would have silently skipped every user's existing database. This puts the upgrade path
+    in place before it is needed.
+How:
+  - Analogy: a version sticker on each file. On open, the runner takes the write lock
+    (BEGIN IMMEDIATE), re-reads the sticker (so two processes opening at once don't both upgrade),
+    runs each missing step in order, writes the new number, and commits — all or nothing.
+  - Existing databases (version 0) have the same layout as v1, so the v1 step is a no-op: they are
+    simply stamped v1. No user data changes.
+  - An older release opening a newer file stops with "Upgrade the package" instead of writing to it.
+    Hooks still exit 0 (the error goes to stderr).
+
+
+2. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
 -------------------------------------------
 Release: version 0.1.2 -> 0.2.0 (minor bump: new features, no breaking changes to tool schemas).
 Each part below was its own commit on main. Tests: 46 -> 57.
@@ -86,7 +113,7 @@ How:
     a transaction). Folding metrics keeps `estimated_tokens_saved` in `status` unchanged.
 
 
-2. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
+3. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 ---------------------------------------------------
 What:
   - Added CLAUDE.md (project memory for Claude Code).
@@ -108,7 +135,7 @@ How:
   - No code changes. Shipped as part of v0.2.0.
 
 
-3. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
+4. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
 ------------------------------------------------------------
 What:
   - Path confinement tightened (files.py, server.py): reject other drives, UNC paths, NUL bytes;
@@ -130,7 +157,7 @@ How:
   - Commits 0c5d177 (security), ec9c22d (manual), 9665569 (tutorial).
 
 
-4. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
+5. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
 ------------------------------------------------------------
 What:
   - Behavior-preserving cleanup in 20 commits tagged optimize(F-NNN): shared helpers for CLI
@@ -143,7 +170,7 @@ How:
   - Commits a040d6b .. 599021d, then 960464a bumped the version to 0.1.1.
 
 
-5. v0.1.0 — RELEASE HARDENING (2026-12-03)
+6. v0.1.0 — RELEASE HARDENING (2026-12-03)
 -------------------------------------------------
 What:
   - Hardened security, cross-platform hooks, hybrid recall, and compaction.
@@ -153,7 +180,7 @@ How:
   - Commit b0fdc88.
 
 
-6. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
+7. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
 -----------------------------------------------
 What:
   - Repository created; full MCP server implemented: four tools, SQLite FTS5 + sqlite-vec store,

@@ -1,7 +1,7 @@
 # Blueprint — claude-token-saver-memory
 
 A build prompt for Claude Code. It describes the project well enough to rebuild it from scratch,
-or to extend it without breaking its design. It was reverse-engineered from the v0.1.2 code, updated for v0.2.0
+or to extend it without breaking its design. It was reverse-engineered from the v0.1.2 code, updated for v0.2.1
 (originally written with Gemini Antigravity). Every rule that affects the build is written here,
 because the person running this prompt may not have any other context.
 
@@ -137,6 +137,14 @@ One database file per project: `<memory_dir>/<project_hash>.db`.
 
 Connection setup: `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`, `foreign_keys=ON`,
 `isolation_level=None` with explicit `BEGIN IMMEDIATE` for writes. Open one short connection per operation.
+
+**Schema versioning.** The version lives in `PRAGMA user_version` (0 = created before versioning,
+same layout as 1). `CORE_SCHEMA_SQL` is the frozen v1 baseline. Each later change is a numbered
+step in `MIGRATIONS` plus a higher `SCHEMA_VERSION`. On open, `migrate_schema` takes the write
+lock (`BEGIN IMMEDIATE`), re-reads the version, runs each missing step in order, sets the new version,
+and commits — all or nothing, and safe with several processes opening at once. A database with a
+higher version than the code supports raises `SchemaVersionError` and is never downgraded.
+`add_column_if_missing` helps write idempotent steps. `status` reports `schema_version`.
 
 ## 7. The four MCP tools
 
@@ -285,7 +293,7 @@ security hardening, and store/search. Cover every rule in section 13 with a test
 
 - Docs: `README.md` (quickstart), `docs/DESIGN.md`, `docs/USER_MANUAL.md`, `docs/TUTORIAL_ELI5.md`,
   this blueprint, `docs/HANDOFF.md`, and the root `CLAUDE.md`.
-- Version lives in `pyproject.toml` and `__init__.py` (currently 0.2.0; the owner chose not to reset to 1.0).
+- Version lives in `pyproject.toml` and `__init__.py` (currently 0.2.1; the owner chose not to reset to 1.0).
   Raise it with each change and log it in `CHANGELOG.txt`.
 - For a downloadable release, produce `claude-token-saver-memory-vX.Y.Z.zip` of every project file.
 

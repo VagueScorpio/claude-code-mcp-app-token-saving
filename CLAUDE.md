@@ -9,7 +9,7 @@ and shrinks big inputs (Python files, test logs, git diffs) before they enter th
 Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
 (short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
 
-- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.0**
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.1**
 - Python >= 3.11, managed with `uv`, built with Hatchling
 - Targets: **Windows (primary)** and **Linux**. Every change must work on both.
 - Originally built with Gemini Antigravity; now maintained in Claude Code.
@@ -19,7 +19,7 @@ Think of it as a filing cabinet next to the desk: Claude keeps only index cards 
 ```bash
 uv sync --group dev                       # install deps + dev tools
 uv run ruff check src tests               # lint (must pass)
-uv run pytest                             # 57 tests, ~1 s, fully offline
+uv run pytest                             # 64 tests, ~1 s, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
@@ -38,7 +38,7 @@ src/claude_token_saver_memory/
   project.py        git root / branch / project_hash (sha256 of remote+path, first 16 hex)
   files.py          path confinement, CRLF->LF normalized SHA-256, stale/missing file checks
   tokens.py         offline token estimator + truncate_to_tokens (binary search)
-  db/schema.py      SQLite schema, FTS5 triggers, optional sqlite-vec `memories_vec`, WAL, 0600/0700 perms
+  db/schema.py      SQLite schema + versioned migrations, FTS5 triggers, optional sqlite-vec, WAL, perms
   db/store.py       MemoryStore: checkpoint (dedup), recall (FTS5+vector RRF), expand, bootstrap, cache, metrics
   embeddings/       FastEmbedProvider (lazy ONNX, bge-small-en-v1.5, 384-dim) and NullEmbeddingProvider
   compaction/       router.py (kind detection + cache), ast_python.py (+ language registry),
@@ -73,6 +73,9 @@ docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, H
 10. **Installer edits user files safely**: back up to `.json.bak`, atomic write (temp + `os.replace`),
     idempotent (removes its own old entries first), CLAUDE.md block between the
     `<!-- claude-token-saver-memory:start/end -->` markers.
+11. **Schema changes go through migrations** (`db/schema.py`): never edit `CORE_SCHEMA_SQL` for an
+    existing table; add a numbered step to `MIGRATIONS` and raise `SCHEMA_VERSION`
+    (stored in `PRAGMA user_version`). A newer DB is refused with `SchemaVersionError`. Recipe 4.
 
 ## Conventions
 

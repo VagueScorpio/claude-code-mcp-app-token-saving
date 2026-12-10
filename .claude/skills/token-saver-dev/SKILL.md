@@ -60,13 +60,27 @@ Worked example: `compaction/ast_typescript.py` (TypeScript/TSX/JavaScript) — c
 
 ## Recipe 4 — Change the SQLite schema
 
-1. Edit `CORE_SCHEMA_SQL` in `db/schema.py`. Everything is `CREATE ... IF NOT EXISTS`, which does
-   **not** alter existing tables. Users already have `.db` files under `~/.claude/mcp-memory/`.
-2. For a new column, add an idempotent migration in `ensure_schema`
-   (check `PRAGMA table_info(memories)`, then `ALTER TABLE ... ADD COLUMN`).
-3. If you touch `memories.summary` or `raw_context`, keep the three FTS5 triggers in sync.
-4. `memories_vec` is optional (sqlite-vec). Code must work when it is missing.
-5. Test by opening a DB created with the old schema.
+Analogy: each database file carries a version sticker (`PRAGMA user_version`). Opening a file
+with an old sticker runs the missing upgrade steps in order, then updates the sticker.
+
+1. **Never edit `CORE_SCHEMA_SQL` to change existing tables.** It is the v1 baseline. Users already
+   have `.db` files under `~/.claude/mcp-memory/`, and `CREATE ... IF NOT EXISTS` won't alter them.
+2. In `db/schema.py`, write the step:
+   ```python
+   def _migrate_to_2(conn: sqlite3.Connection) -> None:
+       add_column_if_missing(conn, "memories", "pinned", "INTEGER NOT NULL DEFAULT 0")
+   ```
+   Then add `2: _migrate_to_2` to `MIGRATIONS` and set `SCHEMA_VERSION = 2`.
+3. Rules for a step: make it idempotent (`add_column_if_missing`, `CREATE ... IF NOT EXISTS`);
+   no `COMMIT`/`BEGIN` inside it (the runner wraps all pending steps plus the version bump in one
+   `BEGIN IMMEDIATE` transaction, so a failure rolls everything back); no `executescript`
+   (it commits). `ALTER TABLE ... ADD COLUMN` needs a constant default for `NOT NULL` columns.
+4. If you touch `memories.summary` or `raw_context`, keep the three FTS5 triggers in sync.
+5. `memories_vec` is optional (sqlite-vec) and is rebuilt by `ensure_schema`; don't migrate it.
+6. Test in `tests/test_schema_migrations.py`: build a DB with the previous layout (see
+   `_make_legacy_db`), open it, check the new column/table, the rows, and `user_version`.
+7. Bump the package version. Older package versions will refuse the upgraded file with
+   `SchemaVersionError` ("Upgrade the package") instead of damaging it — mention that in CHANGELOG.
 
 ## Recipe 5 — Edit hooks or the installer
 

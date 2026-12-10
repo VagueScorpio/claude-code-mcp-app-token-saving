@@ -25,7 +25,7 @@ from claude_token_saver_memory.config import (
     SESSION_BOOTSTRAP_MAX_TOKENS,
     TASK_STATE_MAX_TOKENS,
 )
-from claude_token_saver_memory.db.schema import open_connection
+from claude_token_saver_memory.db.schema import get_schema_version, open_connection
 from claude_token_saver_memory.embeddings.provider import (
     EmbeddingProvider,
     cosine_similarity,
@@ -908,6 +908,7 @@ class MemoryStore:
             return {
                 "db_path": str(self.db_path),
                 "sqlite_vec_enabled": vec_ready,
+                "schema_version": get_schema_version(conn),
                 "active_memories": sum(by_cat.values()),
                 "by_category": by_cat,
                 "embeddings_stored": int(emb_count),
