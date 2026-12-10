@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "claude-token-saver-memory"
-version = "0.1.2"
+version = "0.2.0"
 description = "Cross-platform local MCP server for structured, query-on-demand Claude Code working memory and AST/log/diff compaction"
 readme = "README.md"
 requires-python = ">=3.11"

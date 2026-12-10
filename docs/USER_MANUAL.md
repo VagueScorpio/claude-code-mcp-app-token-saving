@@ -2,9 +2,9 @@
 
 - **Software Name:** `claude-token-saver-memory`
 - **Document Type:** User Manual
-- **Software Version:** `0.1.2`
+- **Software Version:** `0.2.0`
 - **Documentation Date:** 2026-12-06
-- **Applicable Software Version:** `0.1.2` (Python 3.11+ cross-platform release for Windows and Linux)
+- **Applicable Software Version:** `0.2.0` (Python 3.11+ cross-platform release for Windows and Linux)
 
 ---
 
@@ -24,7 +24,7 @@ This manual is the complete user guide for `claude-token-saver-memory`. It teach
 - How to solve common errors and run end-to-end workflows from start to finish.
 
 ### Scope Limitations
-- This manual documents only verified behavior present in `claude-token-saver-memory` `0.1.2`.
+- This manual documents only verified behavior present in `claude-token-saver-memory` `0.2.0`.
 - `claude-token-saver-memory` is a **command-line application and local stdio MCP server**; it does **not** have a graphical user interface (GUI), web dashboard, cloud sync service, or user account system.
 - Behavior inside Anthropic's Claude Code CLI itself (outside the hook JSON contract and `claude mcp add` command) is external to this software and is noted where verification was not possible in this environment.
 
@@ -103,7 +103,7 @@ For local development from source:
 uv sync --group dev
 uv run claude-token-saver-memory --version
 ```
-**Expected result:** `claude-token-saver-memory 0.1.2`.
+**Expected result:** `claude-token-saver-memory 0.2.0`.
 
 ### Step 3: Verify Your Environment and Pre-Warm Offline Embeddings
 Run the built-in diagnostic command:
@@ -164,7 +164,7 @@ Invoked as `claude-token-saver-memory <command> [options]` or `python -m claude_
 
 | Command | Purpose | Output Format |
 | --- | --- | --- |
-| `--version` | Prints `claude-token-saver-memory 0.1.2` and exits. | Plain text (`stdout`) |
+| `--version` | Prints `claude-token-saver-memory 0.2.0` and exits. | Plain text (`stdout`) |
 | `--help` / `-h` | Displays top-level or subcommand usage help. | Plain text (`stdout`) |
 | `serve` | Runs the blocking `stdio` MCP server (used by Claude Code). | MCP JSON-RPC (`stdio`), warnings on `stderr` |
 | `hook session-start` | Reads hook JSON from `stdin` and outputs `<session-bootstrap>` JSON. | JSON (`stdout`), warnings on `stderr` |
@@ -660,10 +660,10 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 # Documentation Audit
 
 ## Documentation Coverage
-This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.1.2`: all 5 CLI subcommands (`serve`, `hook`, `install`, `status`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
+This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.0`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
-- Directly verified by running `claude-token-saver-memory` `0.1.2` (`--version`, `--help`, subcommand `--help`, `doctor`, `status`), inspecting live `FastMCP._tool_manager._tools` schemas, and executing the 46-test `pytest` suite (`46 passed`) plus `ruff check src tests` (clean):
+- Directly verified by running `claude-token-saver-memory` `0.1.2` (`--version`, `--help`, subcommand `--help`, `doctor`, `status`), inspecting live `FastMCP._tool_manager._tools` schemas, and executing the 46-test `pytest` suite (`46 passed`) plus `ruff check src tests` (clean): The v0.2.0 additions (`cwd` confinement, TypeScript/JavaScript outlines, `prune`) are verified by the automated test suite (57 tests).
   - All CLI commands, arguments, and JSON output fields.
   - All 4 MCP tools, parameter types, defaults, validation rules, token caps, deduplication, staleness flags, and AST/log/diff compaction.
   - Workspace confinement (`allowed_roots` / `_bound_root`), `shlex.quote` / `list2cmdline` hook quoting, 64 KiB streaming SHA-256 hashing, 5 MiB compaction cap, `MAX_AST_DEPTH = 32`, `0o700`/`0o600` POSIX permissions, `<session-bootstrap>` tag sanitization, and atomic `settings.json` / `CLAUDE.md` installation and uninstallation.

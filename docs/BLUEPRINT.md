@@ -1,7 +1,7 @@
 # Blueprint — claude-token-saver-memory
 
 A build prompt for Claude Code. It describes the project well enough to rebuild it from scratch,
-or to extend it without breaking its design. It was reverse-engineered from the v0.1.2 code
+or to extend it without breaking its design. It was reverse-engineered from the v0.1.2 code, updated for v0.2.0
 (originally written with Gemini Antigravity). Every rule that affects the build is written here,
 because the person running this prompt may not have any other context.
 
@@ -285,7 +285,7 @@ security hardening, and store/search. Cover every rule in section 13 with a test
 
 - Docs: `README.md` (quickstart), `docs/DESIGN.md`, `docs/USER_MANUAL.md`, `docs/TUTORIAL_ELI5.md`,
   this blueprint, `docs/HANDOFF.md`, and the root `CLAUDE.md`.
-- Version lives in `pyproject.toml` and `__init__.py` (currently 0.1.2; the owner chose not to reset to 1.0).
+- Version lives in `pyproject.toml` and `__init__.py` (currently 0.2.0; the owner chose not to reset to 1.0).
   Raise it with each change and log it in `CHANGELOG.txt`.
 - For a downloadable release, produce `claude-token-saver-memory-vX.Y.Z.zip` of every project file.
 

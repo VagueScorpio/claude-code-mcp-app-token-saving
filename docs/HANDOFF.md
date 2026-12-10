@@ -1,53 +1,56 @@
 # Handoff — Gemini Antigravity → Claude Code
 
-Takeover notes written 2026-12-10 after a full read of the v0.1.2 code. Think of this as the
-note a departing mechanic leaves on the clipboard: what state the car is in, what was just fixed,
-and what still rattles.
+Takeover notes, first written 2026-12-10 after a full read of the v0.1.2 code, updated the same
+day for v0.2.0. Think of this as the note a mechanic leaves on the clipboard: what state the car
+is in, what was just fixed, and what still rattles.
 
-## Current state
+## Current state (v0.2.0)
 
 | Check | Result (Linux, Python 3.13, 2026-12-10) |
 | --- | --- |
 | `uv sync --group dev` | OK |
 | `uv run ruff check src tests` | All checks passed |
-| `uv run pytest` | 46 passed in ~2 s, offline |
-| `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter-python, fastembed all true |
+| `uv run pytest` | 57 passed in ~1 s, offline |
+| `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter Python + TypeScript, fastembed all true |
 
-- Version 0.1.2. 27 commits, one author. Last code change: security hardening (0c5d177).
 - No Gemini/Antigravity-specific files are in the repo (no `GEMINI.md`, `.agent/`, `AGENTS.md`).
   `audit/` and `redteam/` are git-ignored; earlier audit/red-team reports, if any, exist only on
   the original machine.
 - Real embeddings (fastembed model download) are never exercised by the tests. They use a
   deterministic fake embedder. `doctor --warmup` is the only real-model check.
+- CI now runs Python 3.13 too, but the first CI run on GitHub after these changes has not been
+  checked from this session.
 
-## Open issues and gaps (found by reading the code; none are failing tests)
+## Done in v0.2.0
 
-1. **Only Python gets a real AST skeleton.** `router.py` treats `.ts`, `.js`, `.go`, `.rs`, `.cs`, and
-   others as "code", but they fall back to a regex outline (`skeletonize_generic`). The registry
-   (`register_skeletonizer`) is ready for more grammars. See SKILL.md Recipe 1.
-2. **`cwd` on the tool calls is not confined.** `compact_artifact` file reads are checked against
-   `allowed_roots`. But `memory_checkpoint`, `memory_recall`, and `memory_expand` accept any `cwd`
-   and will open (or create) that other project's DB. `memory_checkpoint(file_refs=...)` will also
-   hash files under that `cwd`. Only hashes are stored, never content, so the risk is low. Worth deciding
-   whether `cwd` should also be limited to `allowed_roots`.
-3. **No schema migrations.** `CREATE TABLE IF NOT EXISTS` will not add new columns to existing
+| Former issue / step | What was done |
+| --- | --- |
+| `cwd` on tool calls not confined | All four tools refuse a `cwd` outside the allowed roots (error dict). |
+| Only Python had a real outline | TypeScript, TSX and JavaScript now use Tree-sitter (`compaction/ast_typescript.py`). |
+| README env-var table incomplete | All five env vars listed. |
+| CI vs. classifiers (3.13) | Python 3.13 added to CI. |
+| No old-memory cleanup | New `prune` command. |
+
+## Open issues and gaps
+
+1. **No schema migrations.** `CREATE TABLE IF NOT EXISTS` will not add new columns to existing
    user databases. The first schema change needs a migration step (SKILL.md Recipe 4).
-4. **README env-var table is incomplete.** It lists 3 variables. `CLAUDE_MEMORY_ALLOWED_ROOTS` and
-   `CLAUDE_MEMORY_SHARE_BY_REMOTE` are documented only in `docs/USER_MANUAL.md`.
-5. **CI vs. classifiers.** `pyproject.toml` claims Python 3.13 and installs sqlite-vec on macOS, but
-   CI runs only 3.11/3.12 on Windows/Ubuntu. Tests do pass on 3.13 (checked here). macOS is untested.
-6. **No old-memory cleanup.** Retired `task_state` rows (`is_active = 0`) and `token_metrics` rows are
-   kept forever. The DBs are small, but they never shrink.
-7. **The token estimator is a heuristic.** It claims to be within ~5–8% of real BPE counts. Budgets
+2. **macOS is claimed but untested.** `pyproject.toml` installs sqlite-vec on macOS, but CI covers
+   only Windows and Ubuntu (by the owner's choice: targets are Windows and Linux).
+3. **The token estimator is a heuristic.** It claims to be within ~5–8% of real BPE counts. Budgets
    are approximate, not exact.
+4. **Minified bundles are not outlined.** A one-line minified `.js` file has no declarations to
+   keep, so it falls back to the generic outline and is simply cut at the token budget.
+5. **Other languages** (Go, Rust, C#, Java, ...) still use the regex outline.
+6. **`prune` works on one repository at a time** (the one at `--cwd`). There is no "all
+   databases" option yet.
 
 ## Suggested next steps (ask the owner before starting any)
 
-1. Decide on issue 2 (confine `cwd`), then add a test in `tests/test_security_hardening.py`.
-2. Add Python 3.13 to the CI matrix; optionally add macOS or drop the darwin marker.
-3. Sync the README env-var table with the manual.
-4. Add a TypeScript/JavaScript skeletonizer (most common need after Python).
-5. Add a `prune` CLI command for inactive rows and old metrics.
+1. Check the first GitHub Actions run on `main` for the new Python 3.13 jobs.
+2. Add a small schema-version table and migration hook before the first schema change.
+3. Add the next language outline the owner uses most (C# or Go are likely candidates).
+4. Optional: `prune --all` to clean every database under `CLAUDE_MEMORY_DIR`.
 
 ## Where to look
 
