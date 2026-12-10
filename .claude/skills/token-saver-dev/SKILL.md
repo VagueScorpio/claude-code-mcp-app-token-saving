@@ -92,9 +92,17 @@ with an old sticker runs the missing upgrade steps in order, then updates the st
 
 ## Recipe 6 — Cut a release
 
-1. Bump the version in `pyproject.toml` **and** `src/claude_token_saver_memory/__init__.py`.
+Releases publish themselves: `.github/workflows/release.yml` runs after CI passes on `main` and
+creates GitHub release `vX.Y.Z` (tag, notes, wheel + sdist) when that version has no release yet.
+This session cannot create tags or releases directly — pushing the version bump is the trigger.
+
+1. Bump the version in `pyproject.toml` **and** `src/claude_token_saver_memory/__init__.py`
+   (the workflow fails if they differ). Suffix `a1`/`b1`/`rc1`/`dev1` makes a pre-release.
 2. Add a dated section to `CHANGELOG.txt` (and its table of contents): what, why, how.
-3. `uv lock` if dependencies changed; run ruff, pytest, `doctor`.
-4. Commit as `chore(release): bump version to X.Y.Z`.
-5. If the owner wants a download, make `claude-token-saver-memory-vX.Y.Z.zip` with
-   `git archive --format=zip -o claude-token-saver-memory-vX.Y.Z.zip HEAD`.
+3. Optional richer notes: `docs/releases/vX.Y.Z.md`, first line `# vX.Y.Z — Title`, then Markdown
+   (Overview, Upgrade notes, What's new, Install, Verification). Without it, the CHANGELOG
+   sections for that version are used. Preview: `python .github/scripts/release_info.py notes out.md`.
+4. `uv lock` if dependencies changed; run ruff, pytest, `doctor`.
+5. Commit as `chore(release): bump version to X.Y.Z` and push to `main`.
+6. Watch CI, then the Release workflow; check the release page lists the `.whl` and `.tar.gz`.
+7. If the owner wants a download zip: `git archive --format=zip -o claude-token-saver-memory-vX.Y.Z.zip HEAD`.

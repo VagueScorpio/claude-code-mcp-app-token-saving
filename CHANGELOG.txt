@@ -6,7 +6,7 @@ Entries before v0.2.0 were reconstructed from git history on 2026-12-10.
 
 TABLE OF CONTENTS
 -----------------
-1. v0.2.2 — prune --all (2026-12-10)
+1. v0.2.2 — prune --all; automatic releases (2026-12-10)
 2. v0.2.1 — Schema versioning and migrations (2026-12-10)
 3. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
 4. v0.2.0 — Claude Code takeover files (2026-12-10)
@@ -16,8 +16,8 @@ TABLE OF CONTENTS
 8. v0.1.0 — Initial implementation (2026-12-03)
 
 
-1. v0.2.2 — PRUNE --ALL (2026-12-10)
-------------------------------------
+1. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
+------------------------------------------------------
 What:
   - `claude-token-saver-memory prune --all [--days N] [--dry-run]` cleans every project database
     in CLAUDE_MEMORY_DIR (default ~/.claude/mcp-memory) in one run.
@@ -31,8 +31,14 @@ What:
   - 3 new tests (tests/test_prune.py): all DBs cleaned and foreign file untouched; one bad DB
     reported while the other is cleaned; missing memory dir and option conflicts.
   - README, USER_MANUAL, BLUEPRINT, CLAUDE.md, HANDOFF updated.
+  - Release automation: new .github/workflows/release.yml + .github/scripts/release_info.py.
+    After CI passes on main, it publishes GitHub release v<version> (tag, notes, wheel, sdist)
+    if that version has no release yet. Notes come from docs/releases/v<version>.md (added for
+    v0.2.2) or that version's CHANGELOG sections. SKILL.md Recipe 6 rewritten.
 Why:
   - With many repositories, cleaning one at a time meant visiting each repo folder.
+  - Claude Code cloud sessions cannot create tags or releases; with this workflow, bumping the
+    version and pushing to main is enough. GitHub's own workflow token does the publishing.
 How:
   - cli.py: shared _prune_db() helper used by both modes; new _cmd_prune_all() loops over the
     matching files in sorted order. Uses the existing MemoryStore.prune(); no store changes.

@@ -295,6 +295,10 @@ security hardening, and store/search. Cover every rule in section 13 with a test
   this blueprint, `docs/HANDOFF.md`, and the root `CLAUDE.md`.
 - Version lives in `pyproject.toml` and `__init__.py` (currently 0.2.2; the owner chose not to reset to 1.0).
   Raise it with each change and log it in `CHANGELOG.txt`.
+- Releases are automatic: `.github/workflows/release.yml` runs when CI succeeds on `main`, reads the
+  version (`.github/scripts/release_info.py` fails if `pyproject.toml` and `__init__.py` differ), and if
+  `v<version>` has no GitHub release yet, builds wheel + sdist with `uv build` and runs
+  `gh release create` (notes from `docs/releases/v<version>.md`, else that version's CHANGELOG sections).
 - For a downloadable release, produce `claude-token-saver-memory-vX.Y.Z.zip` of every project file.
 
 ## 16. Build order (step by step)

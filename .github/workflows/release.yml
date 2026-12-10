@@ -1,0 +1,77 @@
+name: Release
+
+# Publishes a GitHub release automatically after CI passes on main, whenever the version in
+# pyproject.toml has no release yet. To release: bump the version, add the CHANGELOG entry
+# (optionally docs/releases/v<version>.md for richer notes), and push to main.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+
+      - name: Read version and check for an existing release
+        id: version
+        run: |
+          version="$(python .github/scripts/release_info.py version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "v$version is already released; nothing to do."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build wheel and source package
+        if: steps.version.outputs.exists == 'false'
+        run: uv build -o dist
+
+      - name: Write release notes
+        if: steps.version.outputs.exists == 'false'
+        id: notes
+        run: |
+          title="$(python .github/scripts/release_info.py notes release-notes.md)"
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        if: steps.version.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TITLE: ${{ steps.notes.outputs.title }}
+        run: |
+          prerelease=""
+          if [[ "$VERSION" =~ (a|b|rc|dev)[0-9]*$ ]]; then prerelease="--prerelease"; fi
+          gh release create "v$VERSION" dist/*.whl dist/*.tar.gz \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$RELEASE_SHA" \
+            --title "$TITLE" \
+            --notes-file release-notes.md \
+            $prerelease

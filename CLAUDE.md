@@ -27,6 +27,9 @@ uv run claude-token-saver-memory prune --dry-run   # what cleanup would remove (
 ```
 
 CI (`.github/workflows/ci.yml`): Windows + Ubuntu, Python 3.11, 3.12 and 3.13 — ruff, pytest, doctor.
+Release (`.github/workflows/release.yml`): after CI passes on `main`, publishes GitHub release
+`v<version>` if it doesn't exist yet (notes from `docs/releases/v<version>.md` or `CHANGELOG.txt`).
+This session can't create tags/releases itself; bumping the version and pushing is the trigger (Recipe 6).
 
 ## Layout
 
@@ -45,7 +48,9 @@ src/claude_token_saver_memory/
                     ast_typescript.py (TS/TSX/JS), log_folder.py, diff_compactor.py
   hooks/            session_start.py, pre_compact.py, installer.py (settings.json + ~/.claude/CLAUDE.md)
 tests/              pytest; conftest.py has DeterministicEmbedder (no model download needed)
-docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, HANDOFF.md
+docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, HANDOFF.md,
+                    releases/v<version>.md (optional hand-written release notes)
+.github/            workflows/ci.yml, workflows/release.yml, scripts/release_info.py
 ```
 
 ## Rules that must hold (tests guard most of them)

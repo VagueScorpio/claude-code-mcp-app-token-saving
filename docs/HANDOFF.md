@@ -31,6 +31,7 @@ is in, what was just fixed, and what still rattles.
 | CI vs. classifiers (3.13) | Python 3.13 added to CI. |
 | No old-memory cleanup | New `prune` command. |
 | `prune` only one repo at a time (v0.2.2) | `prune --all` cleans every project DB in the memory dir. |
+| Session can't create releases (v0.2.2) | `.github/workflows/release.yml` publishes after green CI when the version is new. |
 | No schema migrations (v0.2.1) | `PRAGMA user_version` + numbered steps in `db/schema.py` `MIGRATIONS`; newer DBs refused. |
 
 ## Open issues and gaps
