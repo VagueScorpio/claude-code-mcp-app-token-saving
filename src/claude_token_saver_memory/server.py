@@ -61,9 +61,11 @@ class MemoryService:
         return any(resolved.is_relative_to(root) for root in allowed_roots)
 
     def _context_and_store(self, cwd: str | None) -> tuple[ProjectContext, MemoryStore]:
+        """Resolve the project for cwd; raise ValueError if cwd is invalid or outside allowed roots."""
         ctx = detect_project_context(cwd)
-        if self.config.allowed_roots is None and self._bound_root is None:
-            self._bound_root = ctx.root.resolve()
+        start = Path(cwd).expanduser().resolve() if cwd else ctx.root
+        if not self._is_path_allowed(start, self._allowed_roots_for(ctx.root)):
+            raise ValueError(f"cwd '{cwd}' resolves outside allowed workspace root(s).")
         store = MemoryStore(
             db_path=self.config.db_path_for(ctx.project_hash),
             embedder=self.embedder,
@@ -80,7 +82,10 @@ class MemoryService:
         file_refs: list[str] | None = None,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        ctx, store = self._context_and_store(cwd)
+        try:
+            ctx, store = self._context_and_store(cwd)
+        except ValueError as exc:
+            return {"error": str(exc)}
         res = store.checkpoint(
             project_hash=ctx.project_hash,
             branch=ctx.branch,
@@ -113,7 +118,10 @@ class MemoryService:
         branch: str | None = None,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        ctx, store = self._context_and_store(cwd)
+        try:
+            ctx, store = self._context_and_store(cwd)
+        except ValueError as exc:
+            return {"error": str(exc)}
         explicit_branch = bool(branch and branch.strip())
         target_branch = branch.strip() if explicit_branch and branch else ctx.branch
         res = store.recall(
@@ -150,7 +158,10 @@ class MemoryService:
         max_tokens: int = DEFAULT_EXPAND_MAX_TOKENS,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        ctx, store = self._context_and_store(cwd)
+        try:
+            ctx, store = self._context_and_store(cwd)
+        except ValueError as exc:
+            return {"error": str(exc)}
         res = store.expand(
             memory_id=memory_id,
             project_root=ctx.root,
@@ -182,7 +193,10 @@ class MemoryService:
         save_summary: bool = False,
         cwd: str | None = None,
     ) -> dict[str, Any]:
-        ctx, store = self._context_and_store(cwd)
+        try:
+            ctx, store = self._context_and_store(cwd)
+        except ValueError as exc:
+            return {"error": str(exc)}
         rel_path: str | None = None
         source_text = content
 

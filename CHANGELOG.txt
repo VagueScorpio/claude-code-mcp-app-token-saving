@@ -6,14 +6,35 @@ Entries before "Unreleased" were reconstructed from git history on 2026-12-10.
 
 TABLE OF CONTENTS
 -----------------
-1. Unreleased — Claude Code takeover files (2026-12-10)
-2. v0.1.2 — Security hardening and documentation (2026-12-06)
-3. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
-4. v0.1.0 — Release hardening (2026-12-03)
-5. v0.1.0 — Initial implementation (2026-12-03)
+1. Unreleased (planned v0.2.0) — HANDOFF next steps (2026-12-10)
+2. Unreleased — Claude Code takeover files (2026-12-10)
+3. v0.1.2 — Security hardening and documentation (2026-12-06)
+4. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
+5. v0.1.0 — Release hardening (2026-12-03)
+6. v0.1.0 — Initial implementation (2026-12-03)
 
 
-1. UNRELEASED — CLAUDE CODE TAKEOVER FILES (2026-12-10)
+1. UNRELEASED (PLANNED v0.2.0) — HANDOFF NEXT STEPS (2026-12-10)
+----------------------------------------------------------------
+
+1a. Confine the `cwd` argument of all four MCP tools
+What:
+  - memory_checkpoint, memory_recall, memory_expand, and compact_artifact now return
+    {"error": "cwd '...' resolves outside allowed workspace root(s)."} when `cwd` is outside
+    the allowed roots. A missing or invalid `cwd` also returns an error instead of raising.
+  - Tests: test_rt15 (all four tools refuse, no DB created, subfolder allowed, missing cwd),
+    test_rt16 (a service with no configured roots binds to its first workspace).
+  - USER_MANUAL.md updated (env table, confinement section, Problem 3).
+Why:
+  - Before, Claude could pass any folder as `cwd` and open or create that folder's memory DB,
+    and hash files there via file_refs. Only compact_artifact file reads were confined.
+How:
+  - server.py: MemoryService._context_and_store checks the resolved `cwd` against
+    _allowed_roots_for() (CLAUDE_MEMORY_ALLOWED_ROOTS, or the server's launch repo). Each tool
+    catches the ValueError and returns it as an error dict.
+
+
+2. UNRELEASED — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 -------------------------------------------------------
 What:
   - Added CLAUDE.md (project memory for Claude Code).
@@ -35,7 +56,7 @@ How:
   - No code or version changes. Version stays 0.1.2.
 
 
-2. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
+3. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
 ------------------------------------------------------------
 What:
   - Path confinement tightened (files.py, server.py): reject other drives, UNC paths, NUL bytes;
@@ -57,7 +78,7 @@ How:
   - Commits 0c5d177 (security), ec9c22d (manual), 9665569 (tutorial).
 
 
-3. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
+4. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
 ------------------------------------------------------------
 What:
   - Behavior-preserving cleanup in 20 commits tagged optimize(F-NNN): shared helpers for CLI
@@ -70,7 +91,7 @@ How:
   - Commits a040d6b .. 599021d, then 960464a bumped the version to 0.1.1.
 
 
-4. v0.1.0 — RELEASE HARDENING (2026-12-03)
+5. v0.1.0 — RELEASE HARDENING (2026-12-03)
 -------------------------------------------------
 What:
   - Hardened security, cross-platform hooks, hybrid recall, and compaction.
@@ -80,7 +101,7 @@ How:
   - Commit b0fdc88.
 
 
-5. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
+6. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
 -----------------------------------------------
 What:
   - Repository created; full MCP server implemented: four tools, SQLite FTS5 + sqlite-vec store,

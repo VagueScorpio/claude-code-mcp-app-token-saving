@@ -376,7 +376,7 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
 | `CLAUDE_MEMORY_DIR` | `~/.claude/mcp-memory` | Any writable directory path (`~` expanded) | Sets where per-repository `<project_hash>.db` files are stored. | Yes (MCP server); immediate for CLI/hooks | No; points to a different directory if changed. |
 | `CLAUDE_MEMORY_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Any `fastembed` model identifier | Selects the local ONNX embedding model. Changing dimensions automatically recreates `memories_vec` for matching embeddings. | Yes (MCP server) | Existing embeddings from the old model remain isolated by `(model, dim)`. |
 | `CLAUDE_MEMORY_DISABLE_EMBEDDINGS` | `false` (unset) | Truthy: `1`, `true`, `yes`, `on` (case-insensitive) | Disables ONNX loading completely and runs in pure SQLite FTS5 keyword mode. | Yes (MCP server) | Existing memories stay searchable via FTS5. |
-| `CLAUDE_MEMORY_ALLOWED_ROOTS` | Server startup workspace root (in `serve`) | One or more directory paths separated by `:` (Linux) or `;` (Windows) | Explicitly defines which workspace directories `compact_artifact(file_path=...)` is allowed to read. | Yes (MCP server) | No; enforces file-read confinement on future tool calls. |
+| `CLAUDE_MEMORY_ALLOWED_ROOTS` | Server startup workspace root (in `serve`) | One or more directory paths separated by `:` (Linux) or `;` (Windows) | Explicitly defines which workspace directories the MCP tools may use: `compact_artifact(file_path=...)` reads, and the `cwd` argument of all four tools. | Yes (MCP server) | No; enforces confinement on future tool calls. |
 | `CLAUDE_MEMORY_SHARE_BY_REMOTE` | `false` (unset) | Truthy: `1`, `true`, `yes`, `on` | When enabled, hashes Git repositories by normalized `remote.origin.url` alone instead of `remote + canonical path`, allowing multiple local checkouts of the same remote to share one DB. | Yes (MCP server); immediate for CLI/hooks | Changes the computed `project_hash`, which selects a different `.db` filename. |
 
 ### Built-In Defaults (Non-Configurable via Environment)
@@ -424,7 +424,7 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
 These capabilities are intended for power users, multi-repo workflows, air-gapped environments, and custom setups.
 
 1. **Multi-Workspace Confinement (`CLAUDE_MEMORY_ALLOWED_ROOTS`):**
-   By default, `claude-token-saver-memory serve` confines `compact_artifact(file_path=...)` to the launch workspace root. If you work across a monorepo plus sibling shared libraries, set `CLAUDE_MEMORY_ALLOWED_ROOTS` to a `:`-separated (Linux) or `;`-separated (Windows) list of allowed root paths before launching Claude Code.
+   By default, `claude-token-saver-memory serve` confines `compact_artifact(file_path=...)` and the `cwd` argument of every tool to the launch workspace root (since v0.2.0). If you work across a monorepo plus sibling shared libraries, set `CLAUDE_MEMORY_ALLOWED_ROOTS` to a `:`-separated (Linux) or `;`-separated (Windows) list of allowed root paths before launching Claude Code.
 2. **100% Offline / FTS5-Only Mode (`CLAUDE_MEMORY_DISABLE_EMBEDDINGS=1`):**
    Skips ONNX runtime loading entirely. `memory_recall` runs in pure SQLite FTS5 BM25 mode with zero model download and minimal RAM overhead.
 3. **Custom Embedding Models (`CLAUDE_MEMORY_EMBED_MODEL`):**
@@ -468,9 +468,9 @@ These capabilities are intended for power users, multi-repo workflows, air-gappe
   2. Re-run `claude-token-saver-memory install`.
 - **Prevention:** Always validate manual edits to `settings.json`.
 
-### Problem 3: `compact_artifact` Returns `"Path '...' resolves outside allowed workspace root(s)."` or `"outside project root"`
-- **What you experience:** `compact_artifact` refuses to read a file via `file_path`.
-- **Likely Cause:** The file is outside the repository root or outside the workspace directory where `serve` was started.
+### Problem 3: A Tool Returns `"... resolves outside allowed workspace root(s)."` or `"outside project root"`
+- **What you experience:** `compact_artifact` refuses to read a file via `file_path`, or any memory tool refuses a `cwd` argument.
+- **Likely Cause:** The file or `cwd` folder is outside the repository root or outside the workspace directory where `serve` was started.
 - **Solution:**
   1. Pass a relative path inside the active repository, or pass the text directly via `content`.
   2. If you legitimately work across multiple directories in one session, set `CLAUDE_MEMORY_ALLOWED_ROOTS` and restart Claude Code.

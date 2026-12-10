@@ -227,3 +227,52 @@ def test_rt11_rt13_rt14_cwd_validation_write_tx_and_reversed_markers(tmp_path: P
     )
     inst_mod.install_hooks(settings_path=settings_path, update_claude_md=True, claude_md_path=md_path)
     assert md_path.read_text(encoding="utf-8").count("KEEP_ONCE") == 1
+
+
+def test_rt15_memory_tools_refuse_cwd_outside_allowed_roots(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    inside_sub = workspace / "pkg"
+    outside = tmp_path / "outside"
+    inside_sub.mkdir(parents=True)
+    outside.mkdir()
+    (outside / "secret.txt").write_text("SECRET_CANARY\n", encoding="utf-8")
+
+    mem_dir = tmp_path / "mem"
+    cfg = Config(
+        memory_dir=mem_dir,
+        embed_model="disabled",
+        disable_embeddings=True,
+        allowed_roots=(workspace.resolve(),),
+    )
+    svc = MemoryService(config=cfg, embedder=NullEmbeddingProvider())
+
+    calls = [
+        lambda: svc.memory_checkpoint(
+            category="decision", summary="pivot", file_refs=["secret.txt"], cwd=str(outside)
+        ),
+        lambda: svc.memory_recall(query="pivot", cwd=str(outside)),
+        lambda: svc.memory_expand(memory_id="mem_000000000000", cwd=str(outside)),
+        lambda: svc.compact_artifact(content="x = 1\n", cwd=str(outside)),
+    ]
+    for call in calls:
+        res = call()
+        assert "outside allowed workspace root" in res["error"]
+    assert not mem_dir.exists()  # no DB was created for the outside folder
+
+    ok = svc.memory_checkpoint(category="decision", summary="inside ok", cwd=str(inside_sub))
+    assert ok["status"] == "created"
+
+    missing = svc.memory_recall(query="x", cwd=str(tmp_path / "nope"))
+    assert "does not exist" in missing["error"]
+
+
+def test_rt16_unconfigured_service_binds_to_first_workspace(tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    cfg = Config(memory_dir=tmp_path / "mem", embed_model="disabled", disable_embeddings=True)
+    svc = MemoryService(config=cfg, embedder=NullEmbeddingProvider())
+
+    assert svc.memory_checkpoint(category="decision", summary="a", cwd=str(first))["status"] == "created"
+    assert "error" in svc.memory_recall(query="a", cwd=str(second))
