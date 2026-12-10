@@ -20,8 +20,8 @@ TABLE OF CONTENTS
 1. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
 -----------------------------------------------
 What:
-  An outside, line-by-line audit of v0.2.2 found 28 issues (report: audit/AUDIT_REPORT_v1.0.md,
-  kept locally, git-ignored). 25 fixed (F-019 and F-028 in part), 3 deferred. 19 new tests
+  An outside, line-by-line audit of v0.2.2 found 28 issues (report: docs/audit/AUDIT_REPORT_v1.0.md,
+  committed copy). 25 fixed (F-019 and F-028 in part), 3 deferred. 19 new tests
   (67 -> 86). MCP tool schemas unchanged.
   High:
   - F-001 installer: install/uninstall removed whole hook entries that merely contained our

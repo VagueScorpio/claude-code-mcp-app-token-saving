@@ -1,6 +1,7 @@
 # CLAUDE.md — claude-token-saver-memory
 
-Project memory for Claude Code. Read this first, then `docs/HANDOFF.md` for open issues.
+Project memory for Claude Code. Read this first, then `docs/NEXT_SESSION.md` (current to-do list)
+and `docs/HANDOFF.md` (open issues).
 
 ## What this is
 

@@ -32,7 +32,7 @@ is in, what was just fixed, and what still rattles.
 | No old-memory cleanup | New `prune` command. |
 | `prune` only one repo at a time (v0.2.2) | `prune --all` cleans every project DB in the memory dir. |
 | Session can't create releases (v0.2.2) | `.github/workflows/release.yml` publishes after green CI when the version is new. |
-| Independent audit, 28 findings (v0.2.3) | 25 fixed (2 of them in part), 3 deferred; see `CHANGELOG.txt` v0.2.3 and `audit/AUDIT_REPORT_v1.0.md` (local, git-ignored). |
+| Independent audit, 28 findings (v0.2.3) | 25 fixed (2 of them in part), 3 deferred; see `CHANGELOG.txt` v0.2.3 and `docs/audit/AUDIT_REPORT_v1.0.md`. |
 | No schema migrations (v0.2.1) | `PRAGMA user_version` + numbered steps in `db/schema.py` `MIGRATIONS`; newer DBs refused. |
 
 ## Open issues and gaps
@@ -60,6 +60,8 @@ is in, what was just fixed, and what still rattles.
 
 ## Where to look
 
+- Current to-do list and setup on a new PC: `docs/NEXT_SESSION.md`
+- Audit report (v0.2.2, fixed in v0.2.3): `docs/audit/AUDIT_REPORT_v1.0.md`
 - Rules and commands: `CLAUDE.md`
 - Recipes: `.claude/skills/token-saver-dev/SKILL.md`
 - Full spec: `docs/BLUEPRINT.md`
