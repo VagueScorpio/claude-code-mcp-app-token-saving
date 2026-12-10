@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from claude_token_saver_memory.compaction import ast_typescript  # noqa: F401  (registers TS/JS)
 from claude_token_saver_memory.compaction.ast_python import (
     detect_code_language,
     skeletonize_code,
@@ -17,7 +18,7 @@ from claude_token_saver_memory.files import compute_bytes_sha256
 from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
 _CODE_EXTS = (
-    ".py", ".pyi", ".pyw", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".py", ".pyi", ".pyw", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
     ".cs", ".go", ".rs", ".java", ".kt", ".c", ".cpp", ".h", ".hpp", ".rb", ".php",
 )
 _DIFF_RE = re.compile(r"(?:^diff --git |^@@ -\d+,\d+ \+\d+,\d+ @@)", re.MULTILINE)

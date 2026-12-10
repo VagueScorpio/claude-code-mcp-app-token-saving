@@ -14,6 +14,7 @@ from typing import Any
 
 from claude_token_saver_memory import __version__
 from claude_token_saver_memory.compaction.ast_python import skeletonize_python
+from claude_token_saver_memory.compaction.ast_typescript import skeletonize_tsx
 from claude_token_saver_memory.config import Config, configure_utf8_stdio
 from claude_token_saver_memory.db.schema import try_load_sqlite_vec
 from claude_token_saver_memory.db.store import MemoryStore
@@ -76,6 +77,12 @@ def _cmd_doctor(warmup: bool) -> int:
         report["tree_sitter_python"] = f"error: {exc}"
 
     try:
+        skeletonize_tsx("export function ok(): void { return; }\n")
+        report["tree_sitter_typescript"] = True
+    except Exception as exc:
+        report["tree_sitter_typescript"] = f"error: {exc}"
+
+    try:
         import fastembed  # noqa: F401
 
         report["fastembed_installed"] = True
@@ -117,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
     stat_p = sub.add_parser("status", help="Show memory DB stats & estimated token savings.")
     stat_p.add_argument("--cwd", type=str, default=None)
 
-    doc_p = sub.add_parser("doctor", help="Verify SQLite FTS5, sqlite-vec, tree-sitter, and ONNX.")
+    doc_p = sub.add_parser("doctor", help="Verify SQLite FTS5, sqlite-vec, tree-sitter (Python, TS/JS), and ONNX.")
     doc_p.add_argument("--warmup", action="store_true", help="Pre-download and warm up the ONNX model.")
 
     return parser

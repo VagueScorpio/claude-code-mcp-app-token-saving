@@ -47,6 +47,27 @@ How:
   - One-line matrix edit; two table rows. CLAUDE.md CI note updated.
 
 
+1c. TypeScript / JavaScript file outlines (Tree-sitter)
+What:
+  - New compaction/ast_typescript.py. compact_artifact now gives real outlines for .ts, .mts, .cts
+    (TypeScript grammar) and .tsx, .js, .jsx, .mjs, .cjs (TSX grammar), instead of the regex outline.
+    Keeps imports/exports, signatures as `header { ... }`, class members, arrow-function fields,
+    interfaces/types/enums (<= 30 lines), namespaces, decorators, and first-line JSDoc.
+  - New dependency: tree-sitter-typescript>=0.23.0 (prebuilt wheels for Windows AMD64/ARM64 and
+    Linux x86_64/aarch64; no compiler needed). One package covers TS, TSX, and JS.
+  - `doctor` reports tree_sitter_typescript. 6 new tests (tests/test_compaction_typescript.py).
+  - README, USER_MANUAL, BLUEPRINT, CLAUDE.md, and SKILL.md updated.
+Why:
+  - TypeScript/JavaScript is the most common language after Python; regex outlines kept noise and
+    missed members. Real-file check: jquery.js 88,024 -> 3,593 tokens (96% saved),
+    underscore.js 20,604 -> 2,414 (88%).
+How:
+  - Registered through the existing register_skeletonizer() registry; router.py imports the module.
+    Cache keys stay "<language>:<sha256>" (languages: typescript, tsx, javascript).
+  - Known limit: minified one-line bundles have no declarations to outline, so they fall back to the
+    generic outline and are cut by the token budget (same as before).
+
+
 2. UNRELEASED — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 -------------------------------------------------------
 What:

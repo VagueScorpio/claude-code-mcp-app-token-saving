@@ -42,7 +42,7 @@ During long coding sessions, Claude Code repeatedly re-reads large files, re-run
 1. **Progressive-Disclosure Working Memory:** Stores concise summaries (capped at `100` tokens) separately from verbose `raw_context`. Claude searches compact summaries first (`memory_recall`) and loads full details only for a specific entry (`memory_expand`).
 2. **Automatic Deduplication & Stale-File Detection:** Near-identical checkpoints are merged instead of duplicated. Referenced source files are hashed with line-ending-normalized SHA-256 so Claude is automatically warned (`[STALE: ...]` or `[MISSING: ...]`) when a file changes on disk.
 3. **AST, Log, and Diff Compaction (`compact_artifact`):**
-   - Strips Python implementation bodies using `tree-sitter-python` while keeping imports, class/function signatures, type aliases, constants, and truncated docstrings, caching skeletons by SHA-256.
+   - Strips Python implementation bodies using `tree-sitter-python` (and, since v0.2.0, TypeScript/JavaScript bodies using `tree-sitter-typescript`) while keeping imports, class/function signatures, type aliases, constants, and truncated docstrings, caching skeletons by SHA-256.
    - Folds noisy test/build logs (stripping ANSI escape codes, folding passing tests, collapsing internal library stack frames, and deduplicating repeated error lines).
    - Compacts unified git diffs by folding lockfiles and minified/map files while keeping code hunks.
 4. **Automated Claude Code Lifecycle Hooks:**
@@ -64,7 +64,7 @@ During long coding sessions, Claude Code repeatedly re-reads large files, re-run
 | --- | --- |
 | **Python Runtime** | Python `>= 3.11` (`3.11`, `3.12`, `3.13` supported; verified on Python `3.12.3` Linux and CI matrix `3.11`/`3.12` on Windows and Ubuntu). |
 | **Operating Systems** | Microsoft Windows (primary target) and POSIX / Linux (tested on Linux x86_64; macOS supported by dependency markers). |
-| **Core Python Dependencies** | `mcp>=1.2.0,<2.0.0`, `fastembed>=0.4.0`, `numpy>=1.26.0`, `tree-sitter>=0.23.0`, `tree-sitter-python>=0.23.0`, and `sqlite-vec>=0.1.6` (on Windows AMD64, Linux x86_64/aarch64, macOS). |
+| **Core Python Dependencies** | `mcp>=1.2.0,<2.0.0`, `fastembed>=0.4.0`, `numpy>=1.26.0`, `tree-sitter>=0.23.0`, `tree-sitter-python>=0.23.0`, `tree-sitter-typescript>=0.23.0`, and `sqlite-vec>=0.1.6` (on Windows AMD64, Linux x86_64/aarch64, macOS). |
 | **SQLite FTS5** | Python's built-in `sqlite3` module compiled with FTS5 full-text search support (verified via `doctor`). |
 | **File System Permissions** | Read/write access to your memory directory (default `~/.claude/mcp-memory`) and `~/.claude/settings.json` (when running `install`). |
 | **Network Access** | **Optional / First-Run Only:** Needed once if downloading the ~33 MB quantized ONNX embedding model (`BAAI/bge-small-en-v1.5`) via `doctor --warmup` or first semantic search. Zero network access is required afterward or when `CLAUDE_MEMORY_DISABLE_EMBEDDINGS=1` is set. |
@@ -113,7 +113,7 @@ claude-token-saver-memory doctor --warmup
 **What happens:**
 1. Checks Python version, `git`, and `claude` CLI availability on `PATH`.
 2. Creates an in-memory SQLite DB to verify FTS5 and `sqlite-vec`.
-3. Parses a sample Python function with `tree-sitter-python`.
+3. Parses a sample Python function with `tree-sitter-python` and a sample TypeScript function with `tree-sitter-typescript`.
 4. Downloads and caches the `BAAI/bge-small-en-v1.5` ONNX model locally (skipped if `--warmup` is omitted or `CLAUDE_MEMORY_DISABLE_EMBEDDINGS=1` is set).
 
 ### Step 4: Register Hooks, `CLAUDE.md` Guidance, and the MCP Server
@@ -171,7 +171,7 @@ Invoked as `claude-token-saver-memory <command> [options]` or `python -m claude_
 | `hook pre-compact` | Reads hook JSON from `stdin` and flushes transcript state to SQLite. | Status line (`stderr`) |
 | `install` | Installs/updates hooks, optional `CLAUDE.md` block, and optional MCP registration (or removes hooks with `--uninstall`). | Formatted JSON (`stdout`) |
 | `status` | Reports active memories, cache counts, and estimated tokens saved for a repo. | Formatted JSON (`stdout`) |
-| `doctor` | Checks FTS5, `sqlite-vec`, `tree-sitter-python`, `fastembed`, `git`, and `claude`. | Formatted JSON (`stdout`) |
+| `doctor` | Checks FTS5, `sqlite-vec`, `tree-sitter-python`, `tree-sitter-typescript`, `fastembed`, `git`, and `claude`. | Formatted JSON (`stdout`) |
 
 ### B. MCP Tool Interface (Used by Claude Code)
 When `serve` runs, `FastMCP` registers exactly four concise tools:
@@ -667,7 +667,7 @@ This manual documents the entire user-facing surface of `claude-token-saver-memo
 
 ## Known Limitations
 - No graphical user interface (GUI), web dashboard, or built-in memory deletion/export CLI commands.
-- Tree-sitter AST skeletonization currently ships with a native grammar for Python only (`.py`, `.pyi`, `.pyw`); other languages use the regex-based structural outline fallback (`skeletonize_generic`).
+- Tree-sitter AST skeletonization ships native grammars for Python (`.py`, `.pyi`, `.pyw`) and TypeScript/JavaScript (`.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`); other languages use the regex-based structural outline fallback (`skeletonize_generic`).
 - `compact_artifact(file_path=...)` caps file reads at `5 MiB`, and `compute_file_sha256` skips files larger than `50 MiB`.
 - `raw_context` stored via `memory_checkpoint` is truncated on retrieval (`memory_expand`, max `8000` tokens) rather than capped on write.
 

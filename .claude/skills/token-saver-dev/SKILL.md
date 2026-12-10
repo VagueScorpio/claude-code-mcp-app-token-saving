@@ -24,14 +24,16 @@ and cp1252 consoles for every change, even when testing on Linux.
 Analogy: the skeletonizer is a table of contents generator. It keeps chapter titles
 (signatures, docstrings) and drops the pages (bodies).
 
-1. Add the grammar wheel to `dependencies` in `pyproject.toml` (e.g. `tree-sitter-typescript`).
+Worked example: `compaction/ast_typescript.py` (TypeScript/TSX/JavaScript) — copy its structure.
+
+1. Add the grammar wheel to `dependencies` in `pyproject.toml` (e.g. `tree-sitter-go`).
    It must ship prebuilt wheels for Windows AMD64 and Linux x86_64 — no C compiler on Windows.
 2. In `compaction/ast_python.py` (or a new `compaction/ast_<lang>.py`):
    - lazy-load the `Language` object like `_get_python_language()` (import inside the function);
    - write `skeletonize_<lang>(content: str) -> str`; normalize `\r\n` to `\n` first;
    - respect `MAX_AST_DEPTH` on nesting; fall back to `skeletonize_generic` if nothing was kept.
 3. Register it at module import: `register_skeletonizer("<lang>", [".ext", ...], skeletonize_<lang>)`.
-4. Check `_CODE_EXTS` in `compaction/router.py` includes the extensions.
+4. Import the module in `compaction/router.py` so it registers, and check `_CODE_EXTS` includes the extensions.
 5. The cache key is `"<language>:<sha256>"` — no change needed.
 6. Add tests in `tests/test_compaction.py`: bodies removed, signatures kept, CRLF input gives
    the same output as LF, cache hit on second call.

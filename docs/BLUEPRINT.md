@@ -83,7 +83,7 @@ Key ideas:
 | Storage | stdlib `sqlite3` with FTS5 + WAL; `sqlite-vec>=0.1.6` (platform-gated marker) |
 | Embeddings | `fastembed>=0.4` (ONNX), model `BAAI/bge-small-en-v1.5`, 384-dim, L2-normalized |
 | Math | `numpy>=1.26` |
-| AST | `tree-sitter>=0.23`, `tree-sitter-python>=0.23` |
+| AST | `tree-sitter>=0.23`, `tree-sitter-python>=0.23`, `tree-sitter-typescript>=0.23` |
 | Dev | `pytest>=8.3`, `ruff>=0.8` (rules E,F,I,UP,B; line length 100; ignore E501) |
 
 The sdist uses an explicit `only-include` allowlist: `src`, `tests`, `docs`, `README.md`, `pyproject.toml`.
@@ -176,6 +176,14 @@ top-level / class-level assignments compacted to `name = ...` when long. Replace
 Recursion depth cap 32. Languages without a grammar use a regex outline (`L<n>: <decl line>` plus
 `# ... (N lines omitted)`). Language registry: `register_skeletonizer(lang, exts, fn)`.
 
+TypeScript/JavaScript (`compaction/ast_typescript.py`, one `tree-sitter-typescript` package): `.ts/.mts/.cts`
+use the TypeScript grammar; `.tsx` and `.js/.jsx/.mjs/.cjs` use the TSX grammar (parses JSX and plain JS).
+Keep imports/exports, function and method signatures as `header { ... }`, arrow functions assigned to
+`const` or class fields the same way, class headers and members, abstract/method signatures, decorators,
+namespaces (recursed), and interfaces/type aliases/enums/`declare` blocks verbatim up to 30 lines.
+Long values become `const x = ...`. A JSDoc `/** ... */` directly above a kept declaration is reduced to
+its first line. Same depth cap of 32.
+
 **Logs** — strip ANSI and carriage-return progress lines; fold passing-test lines into a count;
 collapse library/internal stack frames (site-packages, node_modules, `<frozen`, `_pytest/`, etc.);
 dedupe lines by a signature that masks hex addresses, timestamps, and UUIDs (shown as `(xN)`);
@@ -228,7 +236,7 @@ or returns the command to run manually.
 | `hook session-start` / `hook pre-compact` | Hook entry points (section 10). |
 | `install [--claude-md] [--register-mcp] [--uninstall] [--settings-path P] [--claude-md-path P]` | Set up Claude Code. |
 | `status [--cwd DIR]` | Project root, hash, branch, DB path, counts by category, embeddings, cache entries, estimated tokens saved. |
-| `doctor [--warmup]` | Check FTS5, sqlite-vec, tree-sitter-python, fastembed; `--warmup` downloads/loads the model. |
+| `doctor [--warmup]` | Check FTS5, sqlite-vec, tree-sitter Python and TypeScript grammars, fastembed; `--warmup` downloads/loads the model. |
 
 Every entry point forces UTF-8 on stdin/stdout/stderr (Windows consoles default to cp1252).
 

@@ -12,9 +12,9 @@ See [docs/TUTORIAL_ELI5.md](docs/TUTORIAL_ELI5.md) for a beginner step-by-step t
   - `memory_checkpoint` — saves concise (`<= 100` token) decisions, bug root causes, architecture notes, `task_state` deltas, or `file_summary` entries; hashes `file_refs` and deduplicates near-identical entries (`cosine >= 0.92`).
   - `memory_recall` — hybrid FTS5 BM25 + vector search (Reciprocal Rank Fusion) packed strictly within `token_budget`, automatically flagging `[STALE]` / `[MISSING]` files.
   - `memory_expand` — fetches `raw_context` on demand for a single `memory_id`.
-  - `compact_artifact` — strips Python function bodies via `tree-sitter-python` (cached by SHA-256), folds noisy test/build logs (ANSI strip, passing test fold, stack-frame collapse, error dedup), and compacts git diffs (lockfile folding).
+  - `compact_artifact` — strips function bodies from Python (`tree-sitter-python`) and TypeScript/JavaScript (`tree-sitter-typescript`, incl. TSX/JSX) files, keeping signatures, types and docstrings/JSDoc (cached by SHA-256), folds noisy test/build logs (ANSI strip, passing test fold, stack-frame collapse, error dedup), and compacts git diffs (lockfile folding).
 - **Cross-Platform by Design (Windows + Linux Mint):**
-  - Pure Python + prebuilt wheels (`sqlite-vec`, `fastembed`/`onnxruntime`, `tree-sitter-python`) — **no Visual Studio C++ Build Tools** needed on Windows.
+  - Pure Python + prebuilt wheels (`sqlite-vec`, `fastembed`/`onnxruntime`, `tree-sitter-python`, `tree-sitter-typescript`) — **no Visual Studio C++ Build Tools** needed on Windows.
   - LF-normalized SHA-256 hashing and POSIX-normalized `file_refs` so Windows CRLF and Linux LF checkouts never cause false stale warnings.
   - SQLite WAL mode + `busy_timeout=5000` + forced UTF-8 `stdio` streams.
   - Unified Python CLI hooks (`SessionStart` & `PreCompact`) — zero `.sh` / `.ps1` scripts required.
@@ -52,7 +52,7 @@ uv tool install .
 claude-token-saver-memory doctor --warmup
 ```
 
-This checks SQLite FTS5, `sqlite-vec`, `tree-sitter-python`, and caches the ~33 MB quantized `BAAI/bge-small-en-v1.5` ONNX model locally for 100% offline semantic search.
+This checks SQLite FTS5, `sqlite-vec`, the Python and TypeScript tree-sitter grammars, and caches the ~33 MB quantized `BAAI/bge-small-en-v1.5` ONNX model locally for 100% offline semantic search.
 
 ### 4. Register with Claude Code (MCP + Hooks + `CLAUDE.md`)
 
@@ -77,7 +77,7 @@ claude mcp add -s user claude-token-saver-memory -- claude-token-saver-memory se
 | `claude-token-saver-memory hook pre-compact` | Extracts unsaved state deltas and file hashes from the transcript JSONL before `/compact`. |
 | `claude-token-saver-memory install` | Safely backs up and updates `~/.claude/settings.json` with hooks (add `--claude-md`, `--register-mcp`, or `--uninstall`). |
 | `claude-token-saver-memory status` | Shows active memories, cache counts, and estimated tokens saved for the current repo. |
-| `claude-token-saver-memory doctor [--warmup]` | Verifies FTS5, `sqlite-vec`, `tree-sitter-python`, and ONNX embeddings. |
+| `claude-token-saver-memory doctor [--warmup]` | Verifies FTS5, `sqlite-vec`, `tree-sitter-python`, `tree-sitter-typescript`, and ONNX embeddings. |
 
 ## Environment Variables
 

@@ -40,7 +40,8 @@ src/claude_token_saver_memory/
   db/schema.py      SQLite schema, FTS5 triggers, optional sqlite-vec `memories_vec`, WAL, 0600/0700 perms
   db/store.py       MemoryStore: checkpoint (dedup), recall (FTS5+vector RRF), expand, bootstrap, cache, metrics
   embeddings/       FastEmbedProvider (lazy ONNX, bge-small-en-v1.5, 384-dim) and NullEmbeddingProvider
-  compaction/       router.py (kind detection + cache), ast_python.py, log_folder.py, diff_compactor.py
+  compaction/       router.py (kind detection + cache), ast_python.py (+ language registry),
+                    ast_typescript.py (TS/TSX/JS), log_folder.py, diff_compactor.py
   hooks/            session_start.py, pre_compact.py, installer.py (settings.json + ~/.claude/CLAUDE.md)
 tests/              pytest; conftest.py has DeterministicEmbedder (no model download needed)
 docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, HANDOFF.md
