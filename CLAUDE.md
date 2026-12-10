@@ -1,0 +1,96 @@
+# CLAUDE.md — claude-token-saver-memory
+
+Project memory for Claude Code. Read this first, then `docs/HANDOFF.md` for open issues.
+
+## What this is
+
+A local MCP server (Python, stdio) that gives Claude Code a small, searchable working memory
+and shrinks big inputs (Python files, test logs, git diffs) before they enter the context window.
+Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
+(short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
+
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.1.2**
+- Python >= 3.11, managed with `uv`, built with Hatchling
+- Targets: **Windows (primary)** and **Linux**. Every change must work on both.
+- Originally built with Gemini Antigravity; now maintained in Claude Code.
+
+## Commands (verified working)
+
+```bash
+uv sync --group dev                       # install deps + dev tools
+uv run ruff check src tests               # lint (must pass)
+uv run pytest                             # 46 tests, ~2 s, fully offline
+uv run pytest tests/test_hooks.py -v      # one file
+uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
+uv run claude-token-saver-memory status   # DB stats for the current repo
+```
+
+CI (`.github/workflows/ci.yml`): Windows + Ubuntu, Python 3.11 and 3.12 — ruff, pytest, doctor.
+
+## Layout
+
+```
+src/claude_token_saver_memory/
+  cli.py            argparse entry: serve | hook session-start|pre-compact | install | status | doctor
+  server.py         FastMCP app; MemoryService holds the 4 tools; path confinement for compact_artifact
+  config.py         Config.from_env(), all numeric limits (token caps, budgets), UTF-8 stdio, hook stdin reader
+  project.py        git root / branch / project_hash (sha256 of remote+path, first 16 hex)
+  files.py          path confinement, CRLF->LF normalized SHA-256, stale/missing file checks
+  tokens.py         offline token estimator + truncate_to_tokens (binary search)
+  db/schema.py      SQLite schema, FTS5 triggers, optional sqlite-vec `memories_vec`, WAL, 0600/0700 perms
+  db/store.py       MemoryStore: checkpoint (dedup), recall (FTS5+vector RRF), expand, bootstrap, cache, metrics
+  embeddings/       FastEmbedProvider (lazy ONNX, bge-small-en-v1.5, 384-dim) and NullEmbeddingProvider
+  compaction/       router.py (kind detection + cache), ast_python.py, log_folder.py, diff_compactor.py
+  hooks/            session_start.py, pre_compact.py, installer.py (settings.json + ~/.claude/CLAUDE.md)
+tests/              pytest; conftest.py has DeterministicEmbedder (no model download needed)
+docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, HANDOFF.md
+```
+
+## Rules that must hold (tests guard most of them)
+
+1. **Exactly four MCP tools**: `memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`.
+   Tool schemas cost tokens every turn. Do not add a tool without a strong reason; keep descriptions one line.
+2. **Token caps live in `config.py`**: summary <= 100, recall budget 50..2000 (default 500),
+   expand 50..8000 (default 1500), compact default 600, SessionStart bootstrap <= 300, task_state <= 150,
+   dedup cosine >= 0.92. Change them there only.
+3. **Hooks never block Claude Code.** `hook session-start` and `hook pre-compact` always exit 0 and
+   write warnings to stderr. SessionStart prints JSON to stdout only when there is content.
+   Hooks use `NullEmbeddingProvider` so they start in milliseconds (no ONNX load).
+4. **Cross-platform**: hash files with `files.compute_file_sha256` (CRLF/LF give the same hash);
+   store paths as POSIX relative paths via `normalize_rel_path`; open text with `encoding="utf-8"`;
+   call `configure_utf8_stdio()` at every entry point; build shell commands with `_quote_args`
+   (`list2cmdline` on Windows, `shlex.quote` on POSIX). No `.sh` / `.ps1` scripts.
+5. **Path confinement**: any file read must go through `resolve_project_path` and, in the server,
+   `_is_path_allowed` against `allowed_roots`. Reject `..` escapes, other drives, UNC paths, NUL bytes.
+6. **SQL safety**: parameters only. FTS queries go through `build_fts_query` (quotes every token).
+   Writes use `_write_tx` (`BEGIN IMMEDIATE`). One short-lived connection per operation.
+7. **Graceful fallback chain** for search: sqlite-vec -> NumPy cosine over BLOBs -> FTS5 only -> recent.
+   Missing sqlite-vec, fastembed, or network must never raise to the user.
+8. **`task_state` is delta-only**: a new task_state retires (is_active=0) the previous one on that branch.
+9. **Bootstrap text is untrusted**: run summaries through `_sanitize_bootstrap_text`, escape the branch attr.
+10. **Installer edits user files safely**: back up to `.json.bak`, atomic write (temp + `os.replace`),
+    idempotent (removes its own old entries first), CLAUDE.md block between the
+    `<!-- claude-token-saver-memory:start/end -->` markers.
+
+## Conventions
+
+- `from __future__ import annotations`, full type hints, dataclasses for results.
+- Ruff rules E, F, I, UP, B; line length 100 (E501 ignored).
+- Commit style seen in history: `optimize(F-NNN): ...`, `security: ...`, `docs: ...`, `chore(release): ...`.
+- Bump version in **both** `pyproject.toml` and `src/claude_token_saver_memory/__init__.py`,
+  and add an entry to `CHANGELOG.txt` for every change.
+- Tests must stay offline: use the `embedder` (DeterministicEmbedder), `temp_config`, and `sample_repo`
+  fixtures. Never point tests at `~/.claude`.
+- Never commit secrets, `.env`, `*.db` files, or real work data. `audit/` and `redteam/` are git-ignored.
+
+## Owner preferences
+
+- Ask clarifying questions before large changes.
+- Plain, direct sentences; analogies help.
+- End-user documents: Word (.docx) by default — ask first if Markdown seems better.
+- Keep the rolling `CHANGELOG.txt` (what changed, why, how; table of contents at top).
+
+## Skill
+
+`.claude/skills/token-saver-dev/SKILL.md` has step-by-step recipes (add a language skeletonizer,
+change a tool, add a config knob, cut a release).

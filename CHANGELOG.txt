@@ -1,0 +1,88 @@
+claude-token-saver-memory — CHANGELOG
+=====================================
+
+Rolling log of every change: what changed, why, and how. Newest first.
+Entries before "Unreleased" were reconstructed from git history on 2026-12-10.
+
+TABLE OF CONTENTS
+-----------------
+1. Unreleased — Claude Code takeover files (2026-12-10)
+2. v0.1.2 — Security hardening and documentation (2026-12-06)
+3. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
+4. v0.1.0 — Release hardening (2026-12-03)
+5. v0.1.0 — Initial implementation (2026-12-03)
+
+
+1. UNRELEASED — CLAUDE CODE TAKEOVER FILES (2026-12-10)
+-------------------------------------------------------
+What:
+  - Added CLAUDE.md (project memory for Claude Code).
+  - Added .claude/skills/token-saver-dev/SKILL.md (step-by-step recipes for common changes).
+  - Added docs/BLUEPRINT.md (rebuild/extend prompt for Claude Code).
+  - Added docs/HANDOFF.md (takeover notes: current state, open issues, next steps).
+  - Added this CHANGELOG.txt.
+Why:
+  - The project was built with Gemini Antigravity and is moving to Claude Code. These files give
+    Claude Code the context, rules, and recipes it needs to keep working safely.
+How:
+  - Read every source, test, and doc file; ran `uv sync --group dev`, `ruff check`, `pytest`
+    (46 passed), and `doctor` (all checks true) on Linux / Python 3.13 to confirm the commands.
+  - No code or version changes. Version stays 0.1.2.
+
+
+2. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
+------------------------------------------------------------
+What:
+  - Path confinement tightened (files.py, server.py): reject other drives, UNC paths, NUL bytes;
+    new CLAUDE_MEMORY_ALLOWED_ROOTS env var; server pins allowed roots to the launch repo.
+  - Project identity now includes the canonical path by default; new opt-in
+    CLAUDE_MEMORY_SHARE_BY_REMOTE to share one DB across checkouts of the same remote.
+  - Streaming, size-capped file hashing (50 MiB) and 5 MiB cap for compact_artifact reads.
+  - Hook stdin capped at 2 MiB; transcript read from the tail only.
+  - Installer refuses command args with newline/CR/NUL; atomic writes and backups.
+  - SessionStart bootstrap text sanitized against envelope-closing tags.
+  - DB directory 0700 and DB files 0600 on POSIX.
+  - Bounds on recall/expand budgets; AST recursion depth cap.
+  - New tests/test_security_hardening.py (11 tests).
+  - Docs: added docs/USER_MANUAL.md and docs/TUTORIAL_ELI5.md, linked from README.
+Why:
+  - Close path-traversal, injection, and resource-exhaustion risks before wider use; give end users
+    a full manual and a beginner tutorial.
+How:
+  - Commits 0c5d177 (security), ec9c22d (manual), 9665569 (tutorial).
+
+
+3. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
+------------------------------------------------------------
+What:
+  - Behavior-preserving cleanup in 20 commits tagged optimize(F-NNN): shared helpers for CLI
+    argv/quoting, hook stdin parsing, db_path_for, and SQLite write transactions; MemoryStore and
+    NullEmbeddingProvider became dataclasses; removed unused fields, re-exports, and the unused
+    pytest-asyncio dev dependency; NumPy <f4 vector packing; explicit sdist allowlist.
+Why:
+  - Cut lines and duplication without changing behavior.
+How:
+  - Commits a040d6b .. 599021d, then 960464a bumped the version to 0.1.1.
+
+
+4. v0.1.0 — RELEASE HARDENING (2026-12-03)
+-------------------------------------------------
+What:
+  - Hardened security, cross-platform hooks, hybrid recall, and compaction.
+Why:
+  - Make the initial implementation release-ready (version stayed 0.1.0).
+How:
+  - Commit b0fdc88.
+
+
+5. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
+-----------------------------------------------
+What:
+  - Repository created; full MCP server implemented: four tools, SQLite FTS5 + sqlite-vec store,
+    fastembed embeddings, Tree-sitter Python skeletonizer, log/diff compaction, SessionStart and
+    PreCompact hooks, installer, CLI, tests, CI, docs/DESIGN.md.
+Why:
+  - Reduce Claude Code token use with a query-on-demand working memory.
+How:
+  - Commits 9615f5c (initial commit) and 5729e48 (implementation, version 0.1.0), built with
+    Gemini Antigravity.

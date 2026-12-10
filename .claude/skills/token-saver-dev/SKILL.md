@@ -1,0 +1,84 @@
+---
+name: token-saver-dev
+description: Recipes for changing the claude-token-saver-memory codebase safely. Use when adding a language skeletonizer, changing or adding an MCP tool, adding a config setting or env var, changing the SQLite schema, editing the SessionStart/PreCompact hooks or installer, or cutting a release of this project.
+---
+
+# Working on claude-token-saver-memory
+
+Read `CLAUDE.md` first for the rules. This file holds the step-by-step recipes.
+
+Before and after every change:
+
+```bash
+uv run ruff check src tests
+uv run pytest
+```
+
+Both must pass. Windows is the primary platform, so think about CRLF, `\` paths, drive letters,
+and cp1252 consoles for every change, even when testing on Linux.
+
+---
+
+## Recipe 1 — Add a Tree-sitter skeletonizer for a new language
+
+Analogy: the skeletonizer is a table of contents generator. It keeps chapter titles
+(signatures, docstrings) and drops the pages (bodies).
+
+1. Add the grammar wheel to `dependencies` in `pyproject.toml` (e.g. `tree-sitter-typescript`).
+   It must ship prebuilt wheels for Windows AMD64 and Linux x86_64 — no C compiler on Windows.
+2. In `compaction/ast_python.py` (or a new `compaction/ast_<lang>.py`):
+   - lazy-load the `Language` object like `_get_python_language()` (import inside the function);
+   - write `skeletonize_<lang>(content: str) -> str`; normalize `\r\n` to `\n` first;
+   - respect `MAX_AST_DEPTH` on nesting; fall back to `skeletonize_generic` if nothing was kept.
+3. Register it at module import: `register_skeletonizer("<lang>", [".ext", ...], skeletonize_<lang>)`.
+4. Check `_CODE_EXTS` in `compaction/router.py` includes the extensions.
+5. The cache key is `"<language>:<sha256>"` — no change needed.
+6. Add tests in `tests/test_compaction.py`: bodies removed, signatures kept, CRLF input gives
+   the same output as LF, cache hit on second call.
+7. Add the check to `_cmd_doctor` in `cli.py` and update README feature list + CHANGELOG.
+
+## Recipe 2 — Change an MCP tool
+
+1. Tool logic lives on `MemoryService` in `server.py`; heavy lifting in `db/store.py` or `compaction/`.
+2. Parameters become the JSON schema Claude sees on every turn. Keep the count small,
+   use `Literal[...]` for enums, give defaults, keep the description to one line.
+3. Never add a fifth tool casually. `tests/test_mcp_tools.py` asserts exactly four.
+4. Any new file read: `resolve_project_path` + `self._is_path_allowed(resolved, allowed_roots)`,
+   plus a size cap (see `MAX_COMPACT_FILE_BYTES`). Add a traversal test in
+   `tests/test_security_hardening.py`.
+5. Return plain dicts; errors as `{"error": "..."}` rather than raising.
+
+## Recipe 3 — Add a config setting or env var
+
+1. Constant or field in `config.py` (`Config` is frozen; read env in `from_env`).
+2. Env var name prefix: `CLAUDE_MEMORY_`. Booleans accept `1/true/yes/on`.
+   Path lists split on `os.pathsep` (`;` Windows, `:` Linux).
+3. Document it in README's env table and `docs/USER_MANUAL.md`.
+4. Test with `monkeypatch.setenv`.
+
+## Recipe 4 — Change the SQLite schema
+
+1. Edit `CORE_SCHEMA_SQL` in `db/schema.py`. Everything is `CREATE ... IF NOT EXISTS`, which does
+   **not** alter existing tables. Users already have `.db` files under `~/.claude/mcp-memory/`.
+2. For a new column, add an idempotent migration in `ensure_schema`
+   (check `PRAGMA table_info(memories)`, then `ALTER TABLE ... ADD COLUMN`).
+3. If you touch `memories.summary` or `raw_context`, keep the three FTS5 triggers in sync.
+4. `memories_vec` is optional (sqlite-vec). Code must work when it is missing.
+5. Test by opening a DB created with the old schema.
+
+## Recipe 5 — Edit hooks or the installer
+
+- Hooks read stdin with `read_hook_stdin_json()` (2 MiB cap) and must return 0 on any error.
+- SessionStart output shape: `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<session-bootstrap ...>...</session-bootstrap>"}}`; stay <= 300 tokens.
+- PreCompact reads only the tail of the transcript JSONL (300 lines / 8 MiB) and saves one `task_state`.
+- Installer: keep it idempotent, back up first, write atomically, refuse args with newline/CR/NUL.
+  Test with `settings_path=tmp_path / "settings.json"` — never the real `~/.claude`.
+
+## Recipe 6 — Cut a release
+
+1. Bump the version in `pyproject.toml` **and** `src/claude_token_saver_memory/__init__.py`.
+2. Add a dated section to `CHANGELOG.txt` (and its table of contents): what, why, how.
+3. `uv lock` if dependencies changed; run ruff, pytest, `doctor`.
+4. Commit as `chore(release): bump version to X.Y.Z`.
+5. If the owner wants a download, make `claude-token-saver-memory-vX.Y.Z.zip` with
+   `git archive --format=zip -o claude-token-saver-memory-vX.Y.Z.zip HEAD`.
