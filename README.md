@@ -86,6 +86,8 @@ claude mcp add -s user claude-token-saver-memory -- claude-token-saver-memory se
 | `CLAUDE_MEMORY_DIR` | `~/.claude/mcp-memory` | Directory storing per-repository SQLite `.db` files. |
 | `CLAUDE_MEMORY_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | `fastembed` ONNX embedding model name. |
 | `CLAUDE_MEMORY_DISABLE_EMBEDDINGS` | `false` | Set to `1` / `true` to run in pure FTS5 mode with zero embedding model load. |
+| `CLAUDE_MEMORY_ALLOWED_ROOTS` | launch repo root | Folders the MCP tools may use (`compact_artifact` file reads and every tool's `cwd`). Separate with `;` on Windows, `:` on Linux. |
+| `CLAUDE_MEMORY_SHARE_BY_REMOTE` | `false` | Set to `1` / `true` to key the memory DB by the git remote URL only, so several checkouts of one repo share memories. Only for checkouts you trust. |
 
 ---
 

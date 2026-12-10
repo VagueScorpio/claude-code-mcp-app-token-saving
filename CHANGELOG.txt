@@ -34,6 +34,19 @@ How:
     catches the ValueError and returns it as an error dict.
 
 
+1b. CI on Python 3.13; README settings table completed
+What:
+  - .github/workflows/ci.yml: matrix now Python 3.11, 3.12, 3.13 on windows-latest and ubuntu-latest.
+  - README.md: added CLAUDE_MEMORY_ALLOWED_ROOTS and CLAUDE_MEMORY_SHARE_BY_REMOTE to the
+    environment-variable table (they were only in USER_MANUAL.md).
+Why:
+  - pyproject.toml already claims Python 3.13 support; now CI proves it. macOS stays listed but
+    untested, by the owner's choice (targets are Windows and Linux).
+  - README readers could not discover two of the five settings.
+How:
+  - One-line matrix edit; two table rows. CLAUDE.md CI note updated.
+
+
 2. UNRELEASED — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 -------------------------------------------------------
 What:

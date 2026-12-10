@@ -25,7 +25,7 @@ uv run claude-token-saver-memory doctor   # environment self-check (CI runs this
 uv run claude-token-saver-memory status   # DB stats for the current repo
 ```
 
-CI (`.github/workflows/ci.yml`): Windows + Ubuntu, Python 3.11 and 3.12 — ruff, pytest, doctor.
+CI (`.github/workflows/ci.yml`): Windows + Ubuntu, Python 3.11, 3.12 and 3.13 — ruff, pytest, doctor.
 
 ## Layout
 
