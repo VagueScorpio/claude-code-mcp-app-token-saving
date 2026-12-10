@@ -18,8 +18,8 @@ is in, what was just fixed, and what still rattles.
   the original machine.
 - Real embeddings (fastembed model download) are never exercised by the tests. They use a
   deterministic fake embedder. `doctor --warmup` is the only real-model check.
-- CI now runs Python 3.13 too, but the first CI run on GitHub after these changes has not been
-  checked from this session.
+- GitHub Actions passed on Windows and Ubuntu for Python 3.11, 3.12 and 3.13 (run for commit
+  3c76019, which holds all v0.2.0 code; the release commit only changed version numbers and docs).
 
 ## Done in v0.2.0
 
@@ -47,10 +47,9 @@ is in, what was just fixed, and what still rattles.
 
 ## Suggested next steps (ask the owner before starting any)
 
-1. Check the first GitHub Actions run on `main` for the new Python 3.13 jobs.
-2. Add a small schema-version table and migration hook before the first schema change.
-3. Add the next language outline the owner uses most (C# or Go are likely candidates).
-4. Optional: `prune --all` to clean every database under `CLAUDE_MEMORY_DIR`.
+1. Add a small schema-version table and migration hook before the first schema change.
+2. Add the next language outline the owner uses most (C# or Go are likely candidates).
+3. Optional: `prune --all` to clean every database under `CLAUDE_MEMORY_DIR`.
 
 ## Where to look
 
