@@ -38,6 +38,22 @@ def _hunk_lines(sec_lines: list[str]) -> tuple[list[str], int, int]:
     return kept, adds, dels
 
 
+def _change_note(sec_lines: list[str]) -> str:
+    """Say what happened to the file itself, from git's header lines before the first hunk."""
+    for ln in sec_lines:
+        if ln.startswith("@@"):
+            break
+        if ln.startswith("deleted file mode "):
+            return " [deleted]"
+        if ln.startswith("new file mode "):
+            return " [new file]"
+        if ln.startswith("rename from "):
+            return f" [renamed from {ln.removeprefix('rename from ')}]"
+        if ln.startswith("copy from "):
+            return f" [copied from {ln.removeprefix('copy from ')}]"
+    return ""
+
+
 def compact_git_diff(content: str, max_tokens: int = 600) -> str:
     """Compress a unified git diff while preserving file paths, hunk headers, and key edits."""
     lines = content.replace("\r\n", "\n").splitlines()
@@ -63,18 +79,19 @@ def compact_git_diff(content: str, max_tokens: int = 600) -> str:
     compacted_blocks: list[str] = []
     for file_path, sec_lines in sections:
         hunk_lines, adds, dels = _hunk_lines(sec_lines)
+        note = _change_note(sec_lines)
 
         if _NOISY_FILES_RE.search(file_path):
             compacted_blocks.append(
-                f"diff --git {file_path} [folded lockfile/generated: +{adds}/-{dels} lines]"
+                f"diff --git {file_path} [folded lockfile/generated: +{adds}/-{dels} lines]{note}"
             )
             continue
 
         if any(ln.startswith("Binary files ") for ln in sec_lines):
-            compacted_blocks.append(f"diff --git {file_path} [binary file changed]")
+            compacted_blocks.append(f"diff --git {file_path} [binary file changed]{note}")
             continue
 
-        compacted_blocks.append("\n".join([f"### {file_path} (+{adds}/-{dels})", *hunk_lines]))
+        compacted_blocks.append("\n".join([f"### {file_path} (+{adds}/-{dels}){note}", *hunk_lines]))
 
     full = "\n\n".join(compacted_blocks)
     if estimate_tokens(full) <= max_tokens:

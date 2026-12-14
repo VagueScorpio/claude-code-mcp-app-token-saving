@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 
 from claude_token_saver_memory.compaction import ast_typescript  # noqa: F401  (registers TS/JS)
 from claude_token_saver_memory.compaction.ast_python import (
@@ -32,6 +33,19 @@ _LOG_RE = re.compile(
     re.MULTILINE,
 )
 
+# Lines of a plain log: a severity word right after a timestamp, at the start of the line, or in a
+# `level` field. `ERROR = 1`, `ERROR,` and `ERROR: int = 1` are code.
+_LEVEL = r"(?:TRACE|DEBUG|INFO|NOTICE|WARN(?:ING)?|ERROR|FATAL|CRITICAL)"
+_STAMPED_LINE_RE = re.compile(
+    rf"^\W?(?:\d{{4}}[-/]\d\d[-/]\d\d|\d\d:\d\d:\d\d).{{0,80}}?\b{_LEVEL}\b"
+)
+_LEVEL_LINE_RE = re.compile(
+    rf"^(?:\[{_LEVEL}\]|{_LEVEL}(?::(?!\s*\w+\s+=\s)|\s+[^\s=:({{,])|"
+    r"(?:\{|\S+=).{0,200}?\blevel\W{1,4}(?i:trace|debug|info|warn|error|fatal|critical))"
+)
+_SEVERE_RE = re.compile(r"ERROR|FATAL|CRITICAL")
+_CODE_LINE_RE = re.compile(r"[;{}]\s*$|^\s*(?:def|class|import|from|function|const|let|var|#include)\b")
+
 
 @dataclass(frozen=True)
 class CompactResult:
@@ -56,9 +70,28 @@ def detect_artifact_kind(content: str, file_path: str | None = None) -> str:
 
     if _DIFF_RE.search(content):
         return "diff"
-    if _LOG_RE.search(content):
+    if _LOG_RE.search(content) or _looks_like_plain_log(content, file_path):
         return "log"
     return "code"
+
+
+def _looks_like_plain_log(content: str, file_path: str | None) -> bool:
+    """Spot logs that only have level words. One WARNING or INFO line without a timestamp is not
+    enough, because documents use those as callouts."""
+    if file_path:
+        ext = PurePosixPath(file_path.replace("\\", "/")).suffix.lower()
+        # Documents and data files are not logs; `server.log.1` and `output.txt` can be.
+        if ext not in {"", ".txt"} and not ext[1:].isdigit():
+            return False
+    score = code_lines = 0
+    for line in content.splitlines():
+        if _STAMPED_LINE_RE.match(line):
+            score += 2
+        elif _LEVEL_LINE_RE.match(line):
+            score += 2 if _SEVERE_RE.match(line.lstrip("[")) else 1
+        elif _CODE_LINE_RE.search(line):
+            code_lines += 1
+    return score >= 2 and score > code_lines
 
 
 def compact_artifact_content(

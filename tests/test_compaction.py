@@ -369,3 +369,82 @@ def test_log_folder_still_omits_lines_that_only_mention_errors() -> None:
     noise = "\n".join(f"compiled src/error_handler_{i}.py without error" for i in range(20))
     out = fold_log_output(f"{noise}\nTypeError: boom\n" + "\n".join(f"step {i}" for i in range(9)))
     assert "error_handler_3.py" not in out and "TypeError: boom" in out
+
+
+def test_diff_compactor_says_when_a_file_is_renamed_copied_added_or_deleted() -> None:
+    diff = (
+        "diff --git a/old name.py b/new.py\n"
+        "similarity index 90%\nrename from old name.py\nrename to new.py\n"
+        "--- a/old name.py\n+++ b/new.py\n@@ -1 +1 @@\n-a\n+b\n"
+        "diff --git a/moved.py b/pkg/moved.py\n"
+        "similarity index 100%\nrename from moved.py\nrename to pkg/moved.py\n"
+        "diff --git a/base.py b/copy.py\n"
+        "similarity index 100%\ncopy from base.py\ncopy to copy.py\n"
+        "diff --git a/gone.py b/gone.py\n"
+        "deleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        "diff --git a/added.py b/added.py\n"
+        "new file mode 100644\n--- /dev/null\n+++ b/added.py\n@@ -0,0 +1 @@\n+x\n"
+        "diff --git a/uv.lock b/uv.lock\n"
+        "deleted file mode 100644\n--- a/uv.lock\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        "diff --git a/logo.png b/logo.png\n"
+        "deleted file mode 100644\nBinary files a/logo.png and /dev/null differ\n"
+        "diff --git a/notes.txt b/notes.txt\n"
+        "--- a/notes.txt\n+++ b/notes.txt\n@@ -1,2 +1,2 @@\n-a\n+b\n deleted file mode 100644\n"
+    )
+    lines = compact_artifact_content(content=diff, max_tokens=600).compacted_content.splitlines()
+    assert "### new.py (+1/-1) [renamed from old name.py]" in lines
+    assert "### pkg/moved.py (+0/-0) [renamed from moved.py]" in lines
+    assert "### copy.py (+0/-0) [copied from base.py]" in lines
+    assert "### gone.py (+0/-1) [deleted]" in lines
+    assert "### added.py (+1/-0) [new file]" in lines
+    assert "diff --git uv.lock [folded lockfile/generated: +0/-1 lines] [deleted]" in lines
+    assert "diff --git logo.png [binary file changed] [deleted]" in lines
+    assert "### notes.txt (+1/-1)" in lines
+
+
+_STEPS = "\n".join(f"processing item {i}" for i in range(20))
+
+
+@pytest.mark.parametrize(
+    ("content", "file_path"),
+    [
+        (f"{_STEPS}\nERROR db connection refused\n{_STEPS}", None),
+        ("INFO starting\nWARNING: slow disk\nINFO done", None),
+        ("INFO:root:starting\nERROR:root:boom", None),
+        ("[INFO] starting\n[ERROR] boom", None),
+        ("ERROR: request failed timeout=30", None),
+        ("time=10:00 level=INFO msg=up\ntime=10:01 level=ERROR msg=boom", None),
+        ("2026-01-01 10:00:00,123 - app.db - ERROR - refused", None),
+        ("[2026-01-01T10:00:00Z] INFO up", None),
+        ('{"level":"info","msg":"up"}\n{"level":"error","msg":"boom"}', None),
+        ("time=10:00 level=info msg=up\ntime=10:01 level=error msg=boom", None),
+        ("2026-01-01 10:00:00 ERROR refused", "run/output.txt"),
+        ("2026-01-01 10:00:00 ERROR refused", "run/server.log.1"),
+    ],
+)
+def test_plain_logs_are_detected_as_logs(content: str, file_path: str | None) -> None:
+    from claude_token_saver_memory.compaction.router import detect_artifact_kind
+
+    assert detect_artifact_kind(content, file_path) == "log"
+
+
+@pytest.mark.parametrize(
+    ("content", "file_path"),
+    [
+        ("DEBUG = True\nERROR = 1\nINFO = 2", None),
+        ("ERROR: int = 1\nINFO: int = 2", None),
+        ("enum Level {\n  INFO,\n  ERROR,\n}", None),
+        ('"""\nERROR: shown when the config is bad\n"""\nimport os\n\ndef f():\n    pass', None),
+        ('function f() {\n  console.log(`\nERROR something broke`);\n  return 1;\n}', None),
+        ("# Guide\n\nWARNING: back up first.\n\nThen run the tool.", None),
+        ("# Guide\n\nERROR: bad config\nERROR: no disk", "docs/guide.md"),
+        ("ERROR: Something went wrong\nINFO: Note", "i18n/en.yaml"),
+        ("ERROR boom\nERROR bang", "src/app.py"),
+    ],
+)
+def test_code_and_documents_that_mention_levels_are_not_logs(
+    content: str, file_path: str | None
+) -> None:
+    from claude_token_saver_memory.compaction.router import detect_artifact_kind
+
+    assert detect_artifact_kind(content, file_path) == "code"

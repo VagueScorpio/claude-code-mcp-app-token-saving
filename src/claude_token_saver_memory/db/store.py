@@ -102,7 +102,7 @@ class RecallResult:
     items: list[MemoryItem]
     tokens_used: int
     token_budget: int
-    search_mode: str  # "hybrid" | "fts5" | "recent"
+    search_mode: str  # "hybrid" | "fts5" | "vector" | "recent"
     truncated_by_budget: bool = False
 
 
@@ -541,7 +541,10 @@ class MemoryStore:
                         vec_sims[mid] = sim
 
             # 3) Reciprocal Rank Fusion + branch affinity
-            search_mode = "hybrid" if (fts_ranks and vec_ranks) else ("fts5" if fts_ranks else "recent")
+            if fts_ranks:
+                search_mode = "hybrid" if vec_ranks else "fts5"
+            else:
+                search_mode = "vector"
             candidate_ids = set(fts_ranks) | set(vec_ranks)
             if not candidate_ids:
                 # Fallback to recent active memories so broad queries still orient Claude.

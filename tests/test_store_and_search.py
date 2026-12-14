@@ -493,3 +493,17 @@ def test_near_duplicate_task_state_replaces_the_old_one(
         project_hash="proj1", branch="main", project_root=sample_repo
     )
     assert f"{words} three" in boot.text and f"{words} two" not in boot.text
+
+
+def test_search_mode_tells_meaning_only_matches_from_the_recent_fallback(
+    monkeypatch, tmp_path: Path, sample_repo: Path, embedder
+) -> None:
+    original = embedder.embed
+    synonyms = {"automobile": "car"}
+    monkeypatch.setattr(embedder, "embed", lambda text: original(synonyms.get(text, text)))
+    store = MemoryStore(tmp_path / "proj.db", embedder=embedder)
+    scope = {"project_hash": "proj1", "branch": "main", "project_root": sample_repo}
+    store.checkpoint(**scope, category="decision", summary="car")
+
+    assert store.recall(**scope, query="automobile").search_mode == "vector"
+    assert store.recall(**scope, query="unrelated").search_mode == "recent"

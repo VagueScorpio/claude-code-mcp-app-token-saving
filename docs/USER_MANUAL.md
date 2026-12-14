@@ -269,7 +269,7 @@ Exposed as the MCP tool `memory_recall`.
 | `cwd` | No | string \| null | `null` | Existing directory path. |
 
 ### Expected Result & Output
-Returns JSON with `branch`, `search_mode` (`"hybrid"`, `"fts5"`, or `"recent"`), `tokens_used`, `token_budget`, `truncated_by_budget`, and `memories` (each with `id`, `category`, `branch`, `summary`, `stale`, `expandable`).
+Returns JSON with `branch`, `search_mode` (`"hybrid"` = keywords and meaning, `"fts5"` = keywords only, `"vector"` = meaning only, `"recent"` = nothing matched, newest shown), `tokens_used`, `token_budget`, `truncated_by_budget`, and `memories` (each with `id`, `category`, `branch`, `summary`, `stale`, `expandable`).
 
 ### Common Mistakes & Tips
 - Setting `token_budget` too high defeats token savings; `300`–`500` is typical for orientation.
@@ -317,7 +317,7 @@ Exposed as the MCP tool `compact_artifact`.
 ### What It Does
 - **Source Code (`kind="code"`):** For Python (`.py`, `.pyi`, `.pyw`, or detected Python syntax), parses with `tree-sitter-python` (depth-capped at 32 nested classes), retaining imports, class/function signatures, decorators, assignments, and truncated docstrings while replacing bodies with `...`. Caches the full skeleton in SQLite `artifact_cache` keyed by `<language>:v2:<sha256>` (the `v2` changes whenever the outline format changes, so old outlines are not reused). Module- and class-level `if`/`try`/`with` blocks keep their header lines and the definitions inside them. TypeScript and JavaScript (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, ...) use `tree-sitter-typescript` in the same way, including `if`/`else` and `try`/`catch` blocks. Other languages use a structural declaration outline fallback (`skeletonize_generic`); a file with no declarations at all (for example a minified bundle) is returned as-is, or, above 8000 tokens, as its start behind a `[no declarations found; showing the start of the file]` note.
 - **Logs (`kind="log"`):** Strips ANSI escape codes and `\r` progress overwrites, folds passing test lines, collapses internal library stack frames (`site-packages`, `node_modules`, `_pytest/`, etc.), keeps Python error lines + caret indicators and JS/TS/Rust/Go/C# frames, and deduplicates repeated errors with `(xN)` counters.
-- **Git Diffs (`kind="diff"`):** Folds lockfiles (`uv.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `Cargo.lock`, `Gemfile.lock`, `composer.lock`, `go.sum`) and `.min.js`/`.min.css`/`.map` files to single-line summaries while preserving code hunks within `max_tokens`.
+- **Git Diffs (`kind="diff"`):** Folds lockfiles (`uv.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `Cargo.lock`, `Gemfile.lock`, `composer.lock`, `go.sum`) and `.min.js`/`.min.css`/`.map` files to single-line summaries while preserving code hunks within `max_tokens`. Files are marked `[renamed from ...]`, `[copied from ...]`, `[new file]`, or `[deleted]`.
 
 ### Inputs & Requirements
 | Parameter | Required | Type | Default | Constraints |
@@ -664,7 +664,7 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 # Documentation Audit
 
 ## Documentation Coverage
-This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.6`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
+This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.7`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
 - Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.6: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (126 tests) plus `ruff check src tests` (clean).
