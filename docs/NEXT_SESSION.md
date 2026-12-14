@@ -50,7 +50,7 @@ uv run pytest
 uv run claude-token-saver-memory doctor
 ```
 
-Expect 100 tests with no failures (a few are skipped depending on the system) and every `doctor` check `true`. `git pull` fetches anything pushed after the
+Expect 99 tests with no failures (a few are skipped depending on the system) and every `doctor` check `true`. `git pull` fetches anything pushed after the
 zip was made. The zip already points `origin` at the GitHub repo. If the PC isn't logged in to
 GitHub, the first push asks you to log in (Git Credential Manager on Windows, or `gh auth login`).
 

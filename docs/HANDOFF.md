@@ -10,7 +10,7 @@ is in, what was just fixed, and what still rattles.
 | --- | --- |
 | `uv sync --locked --group dev` | OK |
 | `uv run ruff check src tests` | All checks passed |
-| `uv run pytest` | 97 passed, 3 skipped (Linux-only), offline |
+| `uv run pytest` | 96 passed, 3 skipped (POSIX-only), offline |
 | `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter Python + TypeScript, fastembed all true |
 
 - No Gemini/Antigravity-specific files are in the repo (no `GEMINI.md`, `.agent/`, `AGENTS.md`).

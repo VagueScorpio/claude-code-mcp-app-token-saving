@@ -21,7 +21,7 @@ TABLE OF CONTENTS
 1. v0.2.4 — DEFERRED AUDIT ITEMS; WINDOWS HOOKS FIXED (2026-12-13)
 -----------------------------------------------------------------
 What:
-  Closes every item v0.2.3 left open. MCP tool schemas unchanged. 14 new tests (86 -> 100).
+  Closes every item v0.2.3 left open. MCP tool schemas unchanged. 13 new tests (86 -> 99).
   - F-008 installer (Windows): the hook command's path now uses forward slashes, and is quoted
     only when it has to be. ACTION: Windows users must run `install` again to replace the old
     command.
