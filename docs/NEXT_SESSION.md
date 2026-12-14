@@ -105,8 +105,7 @@ claude mcp remove -s user claude-token-saver-memory
    save one memory with `memory_checkpoint`, then start a new session in the same repo. It should
    start with a `<session-bootstrap ...>` block. The hook command itself was tested on Windows in
    Git Bash and cmd.exe, but not yet inside a real Claude Code session.
-2. **Delete the old branch (owner).** `claude/sleepy-albattani-wn0ytx` on GitHub is fully merged.
-3. Optional: add the next language outline (C# or Go). See `docs/HANDOFF.md` for other known gaps.
+2. Optional: add the next language outline (C# or Go). See `docs/HANDOFF.md` for other known gaps.
 
 To cut a release, follow Recipe 6 in `.claude/skills/token-saver-dev/SKILL.md`.
 
