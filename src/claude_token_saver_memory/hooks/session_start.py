@@ -24,7 +24,7 @@ def handle_session_start(
     """Build Claude Code SessionStart hook JSON output from local SQLite memory."""
     cfg = config or Config.from_env()
     cwd = payload.get("cwd") or None
-    ctx = detect_project_context(cwd)
+    ctx = detect_project_context(cwd, memory_dir=cfg.memory_dir)
     db_path = cfg.db_path_for(ctx.project_hash, create_dir=False)
     if not db_path.exists():
         return {}

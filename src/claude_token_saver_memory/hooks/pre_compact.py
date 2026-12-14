@@ -150,7 +150,7 @@ def handle_pre_compact(
     """Flush pre-compaction state delta into SQLite so details survive /compact."""
     cfg = config or Config.from_env()
     cwd = payload.get("cwd") or None
-    ctx = detect_project_context(cwd)
+    ctx = detect_project_context(cwd, memory_dir=cfg.memory_dir)
     transcript_raw = payload.get("transcript_path")
     if not transcript_raw:
         return {"status": "skipped", "reason": "no transcript_path provided"}

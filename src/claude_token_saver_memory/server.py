@@ -97,7 +97,7 @@ class MemoryService:
             )
             if known_roots is not None and not self._is_path_allowed(start, known_roots):
                 raise outside
-        ctx = detect_project_context(cwd)
+        ctx = detect_project_context(cwd, memory_dir=self.config.memory_dir)
         if not self._is_path_allowed(start or ctx.root, self._allowed_roots_for(ctx.root)):
             raise outside
         store = MemoryStore(

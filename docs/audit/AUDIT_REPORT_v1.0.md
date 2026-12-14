@@ -258,7 +258,10 @@ with `uv lock --check --offline` instead of being read), `.git/`, `.venv/` (268 
 - **Recommended fix:** Write the executable path with forward slashes (`Path(exe).as_posix()`),
   which both cmd.exe and bash accept, and wrap it in double quotes.
 - **Fix risk:** Low–Medium. Needs a real Windows check, which is the owner's primary platform.
-- **Status:** Deferred (needs a test on real Windows with Git Bash; a blind change could break working setups)
+- **Status:** Verified in v0.2.4. Confirmed on Windows 11: Claude Code's hooks documentation names Git
+  Bash as the default hook shell on Windows, and there the old command (path without spaces) failed
+  with exit 127. The path now uses forward slashes, with double quotes only when needed, because
+  PowerShell cannot run a quoted path.
 
 ### Low
 
@@ -397,7 +400,7 @@ with `uv lock --check --offline` instead of being read), `.git/`, `.venv/` (268 
   and actions are pinned by tag, not commit SHA.
 - **Recommended fix:** `uv sync --locked --group dev`. Bump `setup-uv` and consider SHA pins.
 - **Fix risk:** Low (CI only).
-- **Status:** Verified (in part: `--locked` added; setup-uv bump / SHA pin Deferred, no network to check versions)
+- **Status:** Verified (`--locked` in v0.2.3; checkout v7.0.1 and setup-uv v10.4.2 pinned by commit SHA in v0.2.4)
 
 #### F-020 — No LICENSE file, although the package says MIT
 - **Severity:** Low · **Confidence:** Confirmed · **Category:** L
@@ -420,7 +423,8 @@ with `uv lock --check --offline` instead of being read), `.git/`, `.venv/` (268 
   moves existing Linux users to a new DB filename. Fall back to the old hash if the new file is
   missing, or document the change.
 - **Fix risk:** Medium (existing data location). Needs an owner decision.
-- **Status:** Deferred (changing the hash would move existing users' databases; owner decision)
+- **Status:** Verified in v0.2.4 (option B: case counts on Linux for new data; an existing database is
+  still used unless the lowercase path is a different, existing folder)
 
 #### F-022 — Diff file names with spaces are shown as the whole header line
 - **Severity:** Low · **Confidence:** Confirmed · **Category:** B
@@ -457,7 +461,7 @@ with `uv lock --check --offline` instead of being read), `.git/`, `.venv/` (268 
 - **Observation:** `fastembed` (and onnxruntime) are hard dependencies, which makes the install large,
   even for users who set `CLAUDE_MEMORY_DISABLE_EMBEDDINGS=1`. The code already handles their absence,
   so an optional extra (`[embeddings]`) is possible. That is a packaging decision for the owner.
-- **Status:** Deferred (packaging decision for the owner)
+- **Status:** Ignored (decision 2026-12-13: keep the libraries required, for a simple install)
 
 #### F-026 — One failed model load disables embeddings until the server restarts
 - **Severity:** Info · **Confidence:** Confirmed · **Category:** K
@@ -492,7 +496,8 @@ with `uv lock --check --offline` instead of being read), `.git/`, `.venv/` (268 
   can stay, as rule 6 requires.
 - **Benefit:** Fewer file operations per tool call, which matters most on Windows.
   **Risk:** Low–Medium. Keep the per-open version check for the hooks (separate processes).
-- **Status:** Verified (in part: schema script skipped for current DBs; merging connections Deferred)
+- **Status:** Verified (schema script skipped for current DBs in v0.2.3; outline cache write and metric
+  share one connection in v0.2.4, so a cache miss opens 2 connections instead of 3)
 
 ---
 
@@ -568,6 +573,8 @@ Nearly dead, and kept on purpose:
 
 ## 8. Not verified
 
+(As of v0.2.3. The Windows hook command was tested in v0.2.4; see F-008.)
+
 - **Windows execution:** not run on Windows in this audit. CI covers Windows (last green run on
   `011fc71`), but the hook command as Claude Code executes it on Windows is unverified (F-008).
 - **Real embedding model:** `fastembed` model download and inference were not run (no network use
@@ -639,3 +646,17 @@ deferred parts of F-019 and F-028, Skipped 0, Reverted 0.
 **Problems found by the Step 7 re-inspection:** none. Notes: the F-005 cache key change means
 existing cached outlines are rebuilt once (old rows are removed by `prune`); F-024 changes output
 only for files with no declarations that exceed 8000 tokens.
+
+### Follow-up, v0.2.4 (2026-12-13)
+
+The rows below replace the Deferred entries above.
+
+| ID | File(s) | What changed | Verified by | Status |
+| --- | --- | --- | --- | --- |
+| F-008 | hooks/installer.py | forward-slash hook path, quoted only when needed | test_hooks: runs in Git Bash and cmd.exe; real install + hook run on Windows 11 | Verified |
+| F-019 | .github/workflows/*.yml | checkout v7.0.1, setup-uv v10.4.2, pinned by SHA | CI run on `main` | Verified |
+| F-021 | project.py and its callers | path case kept on Linux, with fallback to an existing old database | test_project_identity (Linux cases run in CI) | Verified |
+| F-025 | none | keep `fastembed` required | - | Ignored (decision) |
+| F-028 | db/store.py, compaction/router.py | outline and metric written in one connection | test_compaction: 2 connections per call | Verified |
+
+**Totals:** Verified 27, Ignored 1, Deferred 0.

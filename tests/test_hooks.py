@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess as sp
 import sys
 from pathlib import Path
@@ -320,3 +322,50 @@ def test_hook_clis_exit_zero_without_stdin(monkeypatch, capsys) -> None:
     assert run_session_start_cli() == 0
     assert run_pre_compact_cli() == 0
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    ("exe", "expected"),
+    [
+        (r"C:\Users\dev\.local\bin\tool.exe", "C:/Users/dev/.local/bin/tool.exe"),
+        (r"C:\Users\Jo Doe\.local\bin\tool.exe", '"C:/Users/Jo Doe/.local/bin/tool.exe"'),
+        (r"C:\R&D\tool.exe", '"C:/R&D/tool.exe"'),
+    ],
+)
+def test_windows_hook_command_uses_forward_slashes(exe: str, expected: str) -> None:
+    """Git Bash, Claude Code's default hook shell on Windows, eats unquoted backslashes."""
+    cmd = inst_mod._windows_hook_command([exe, "hook", "session-start"])  # noqa: SLF001
+    assert cmd == f"{expected} hook session-start"
+
+
+def test_windows_hook_command_rejects_control_chars() -> None:
+    with pytest.raises(ValueError):
+        inst_mod._windows_hook_command(["C:\\a\nb.exe", "hook"])  # noqa: SLF001
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows shells only")
+@pytest.mark.parametrize("shell", ["git-bash", "cmd"])
+@pytest.mark.parametrize("folder", ["plain", "with space"])
+def test_installed_hook_command_runs_in_windows_shells(
+    monkeypatch, tmp_path: Path, shell: str, folder: str
+) -> None:
+    # A .bat stands in for the installed .exe, so its folder name can be chosen.
+    tool = tmp_path / folder / "claude-token-saver-memory.bat"
+    tool.parent.mkdir()
+    tool.write_text("@echo ran %*\n", encoding="utf-8")
+    real_which = shutil.which
+    monkeypatch.setattr(inst_mod.shutil, "which", lambda _cmd: str(tool))
+    command = inst_mod.resolve_cli_command(["hook", "session-start"])
+
+    if shell == "cmd":
+        out = sp.run(command, shell=True, capture_output=True, text=True)
+    else:
+        git = real_which("git")
+        # git.exe is in <Git>/cmd or <Git>/mingw64/bin. Plain `bash` on PATH may be WSL instead.
+        candidates = [p / "bin" / "bash.exe" for p in Path(git).parents] if git else []
+        bash = next((c for c in candidates if c.exists()), None)
+        if bash is None:
+            pytest.skip("Git Bash not found")
+        out = sp.run([str(bash), "-c", command], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "ran hook session-start"

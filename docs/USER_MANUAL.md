@@ -353,7 +353,7 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
   - `--claude-md-path <PATH>`: Custom `CLAUDE.md` path.
   - `--register-mcp`: Runs `claude mcp add -s user claude-token-saver-memory -- <cli> serve`.
   - `--uninstall`: Removes only `claude-token-saver-memory` hook commands from `SessionStart` and `PreCompact`. Other hooks are kept, even ones that share an entry with ours (since v0.2.3). Creates a `.json.bak` backup.
-- **Safety:** Validates JSON before writing, creates an atomic `.json.bak` backup only after valid JSON is parsed (the very first backup is also kept as `settings.json.bak.orig` and never overwritten), writes atomically via temp file + `fsync` + `os.replace`, and quotes hook commands safely with `shlex.quote` (POSIX) or `subprocess.list2cmdline` (Windows).
+- **Safety:** Validates JSON before writing, creates an atomic `.json.bak` backup only after valid JSON is parsed (the very first backup is also kept as `settings.json.bak.orig` and never overwritten), writes atomically via temp file + `fsync` + `os.replace`, and quotes hook commands safely with `shlex.quote` (POSIX) or, on Windows, writes the path with forward slashes so Git Bash (Claude Code's default hook shell there), cmd.exe and PowerShell can all run it (since v0.2.4). **Upgrading on Windows from v0.2.3 or older: run `install` again** to replace the old command, which Git Bash could not run. **Limit:** if the install path contains a space and Git for Windows is not installed, Claude Code uses PowerShell, which cannot run the quoted path; install Git for Windows in that case.
 
 ### `claude-token-saver-memory hook session-start` & `hook pre-compact`
 - **Purpose:** Invoked automatically by Claude Code on session start and before `/compact`.
@@ -415,7 +415,7 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
 - On Windows, files inherit your Windows user profile NTFS ACLs.
 
 ### How Project Partitioning Works
-- Inside a Git repository with `remote.origin.url`, the default `project_hash` is the first 16 hex characters of `SHA-256("remote:<normalized_url>|path:<canonical_root_lower>")`.
+- Inside a Git repository with `remote.origin.url`, the default `project_hash` is the first 16 hex characters of `SHA-256("remote:<normalized_url>|path:<canonical_root>")`. The path is lowercased on Windows and macOS. On Linux, letter case counts (since v0.2.4), so `~/Work/app` and `~/work/app` have separate databases. A Linux project with a database from an older version keeps using it, unless the all-lowercase path is also a real folder; then that folder keeps the old database and the mixed-case one starts a new one.
 - Inside a Git repository without a remote, it hashes `"path:<canonical_root_lower>"`.
 - Outside a Git repository, it hashes `"dir:<canonical_dir_lower>"` with branch `"default"`.
 - Remote URLs are normalized across HTTPS, embedded credentials, SSH (`git@host:org/repo.git`), ports, `.git` suffixes, and letter case.
@@ -664,16 +664,16 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 # Documentation Audit
 
 ## Documentation Coverage
-This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.3`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
+This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.4`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
-- Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.3: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (86 tests) plus `ruff check src tests` (clean).
+- Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.4: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (100 tests) plus `ruff check src tests` (clean).
   - All CLI commands, arguments, and JSON output fields.
   - All 4 MCP tools, parameter types, defaults, validation rules, token caps, deduplication, staleness flags, and AST/log/diff compaction.
-  - Workspace confinement (`allowed_roots` / `_bound_root`), `shlex.quote` / `list2cmdline` hook quoting, 64 KiB streaming SHA-256 hashing, 5 MiB compaction cap, `MAX_AST_DEPTH = 32`, `0o700`/`0o600` POSIX permissions, `<session-bootstrap>` tag sanitization, and atomic `settings.json` / `CLAUDE.md` installation and uninstallation.
+  - Workspace confinement (`allowed_roots` / `_bound_root`), hook command quoting, 64 KiB streaming SHA-256 hashing, 5 MiB compaction cap, `MAX_AST_DEPTH = 32`, `0o700`/`0o600` POSIX permissions, `<session-bootstrap>` tag sanitization, and atomic `settings.json` / `CLAUDE.md` installation and uninstallation.
 
 ## Partially Verified Functionality
-- **Windows-Specific Execution Paths:** Windows `subprocess.list2cmdline`, `CLAUDE_MEMORY_ALLOWED_ROOTS` `;` splitting, CRLF/LF hashing parity, and `claude.cmd` resolution were verified via source code inspection and mocked unit tests on Linux, plus GitHub Actions CI definition (`windows-latest`), rather than direct execution on a live Windows host in this session.
+- **Windows-Specific Execution Paths:** Hook commands were run in Git Bash and cmd.exe on a live Windows 11 PC for v0.2.4. `CLAUDE_MEMORY_ALLOWED_ROOTS` `;` splitting, CRLF/LF hashing parity, and `claude.cmd` resolution were verified via source code inspection and mocked unit tests on Linux, plus GitHub Actions CI definition (`windows-latest`), rather than direct execution on a live Windows host in this session.
 - **`doctor --warmup` Model Download:** Code path and fallback behavior were verified, while live network download of `BAAI/bge-small-en-v1.5` from Hugging Face was not executed inside the offline sandbox.
 
 ## Unverified Functionality

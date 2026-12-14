@@ -777,7 +777,10 @@ class MemoryStore:
         compacted_content: str,
         original_tokens: int,
         compacted_tokens: int,
+        metric: tuple[str, int, int] | None = None,
     ) -> None:
+        """Cache one outline. `metric` (event_type, original, returned) is recorded with it, in
+        the same write transaction, which saves opening a second connection."""
         with self._connect(write=True) as (conn, _):
             conn.execute(
                 """
@@ -802,16 +805,24 @@ class MemoryStore:
                     compacted_tokens,
                 ),
             )
+            if metric is not None:
+                self._insert_metric(conn, *metric)
 
     def record_metric(self, event_type: str, original_tokens: int, returned_tokens: int) -> None:
         with self._connect(write=True) as (conn, _):
-            conn.execute(
-                """
-                INSERT INTO token_metrics (event_type, original_tokens, returned_tokens)
-                VALUES (?, ?, ?)
-                """,
-                (event_type, int(original_tokens), int(returned_tokens)),
-            )
+            self._insert_metric(conn, event_type, original_tokens, returned_tokens)
+
+    @staticmethod
+    def _insert_metric(
+        conn: sqlite3.Connection, event_type: str, original_tokens: int, returned_tokens: int
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO token_metrics (event_type, original_tokens, returned_tokens)
+            VALUES (?, ?, ?)
+            """,
+            (event_type, int(original_tokens), int(returned_tokens)),
+        )
 
     def prune(self, *, older_than_days: int = 30, dry_run: bool = False) -> dict[str, Any]:
         """Delete retired memories and stale cache rows; fold old metrics into per-event totals.

@@ -305,3 +305,28 @@ def test_huge_file_without_declarations_gets_a_note_and_a_capped_head() -> None:
     out = skeletonize_generic(huge)
     assert out.startswith(NO_DECLARATIONS_NOTE + "\n" + "x" * 50)
     assert estimate_tokens(out) <= GENERIC_FALLBACK_MAX_TOKENS + 20
+
+
+def test_compact_artifact_opens_at_most_two_connections(monkeypatch, tmp_path, embedder) -> None:
+    """A cache miss is one read plus one write (outline and metric together); a hit is the same."""
+    from claude_token_saver_memory.db import store as store_mod
+
+    store = MemoryStore(db_path=tmp_path / "m.db", embedder=embedder)
+    opened: list[int] = []
+    real_open = store_mod.open_connection
+
+    def counting_open(*args, **kwargs):
+        opened.append(1)
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "open_connection", counting_open)
+    code = "def f(x):\n    return x + 1\n"
+    for expected_hit in (False, True):
+        opened.clear()
+        res = compact_artifact_content(content=code, kind="code", file_path="a.py", store=store)
+        assert res.cache_hit is expected_hit
+        assert len(opened) == 2
+
+    with store._connect() as (conn, _):  # noqa: SLF001
+        events = [r["event_type"] for r in conn.execute("SELECT event_type FROM token_metrics")]
+    assert sorted(events) == ["compact_artifact_cache_hit", "compact_artifact_code"]

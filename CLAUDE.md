@@ -10,7 +10,7 @@ and shrinks big inputs (Python files, test logs, git diffs) before they enter th
 Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
 (short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
 
-- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.3**
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.4**
 - Python >= 3.11, managed with `uv`, built with Hatchling
 - Targets: **Windows (primary)** and **Linux**. Every change must work on both.
 - Originally built with Gemini Antigravity; now maintained in Claude Code.
@@ -20,7 +20,7 @@ Think of it as a filing cabinet next to the desk: Claude keeps only index cards 
 ```bash
 uv sync --group dev                       # install deps + dev tools
 uv run ruff check src tests               # lint (must pass)
-uv run pytest                             # 86 tests, ~2 s, fully offline
+uv run pytest                             # 100 tests, a few seconds, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
@@ -67,8 +67,10 @@ docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, H
    or tree-sitter (`cli.py` imports those lazily; `test_hooks.py` checks it). A run takes ~70-110 ms.
 4. **Cross-platform**: hash files with `files.compute_file_sha256` (CRLF/LF give the same hash);
    store paths as POSIX relative paths via `normalize_rel_path`; open text with `encoding="utf-8"`;
-   call `configure_utf8_stdio()` at every entry point; build shell commands with `_quote_args`
-   (`list2cmdline` on Windows, `shlex.quote` on POSIX). No `.sh` / `.ps1` scripts.
+   call `configure_utf8_stdio()` at every entry point; build hook commands with `resolve_cli_command`
+   (forward slashes on Windows, because Claude Code runs hooks in Git Bash there; `shlex.quote` on
+   POSIX). Pass `memory_dir` to `detect_project_context` when the hash opens a database.
+   No `.sh` / `.ps1` scripts.
 5. **Path confinement**: any file read must go through `resolve_project_path` and, in the server,
    `_is_path_allowed` against `allowed_roots`. Reject `..` escapes, other drives, UNC paths, NUL bytes.
    A tool's `cwd` is checked against the roots before it is used (`_context_and_store`).

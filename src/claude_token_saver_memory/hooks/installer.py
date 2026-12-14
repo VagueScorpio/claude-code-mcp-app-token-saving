@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -32,18 +33,38 @@ def _cli_argv(subargs: list[str]) -> list[str]:
     return [exe, *subargs] if exe else [sys.executable, "-m", "claude_token_saver_memory", *subargs]
 
 
-def _quote_args(args: list[str]) -> str:
+def _reject_control_chars(args: list[str]) -> None:
     for a in args:
         if any(ch in a for ch in ("\n", "\r", "\x00")):
             raise ValueError(f"Refusing to quote argument containing control character: {a!r}")
+
+
+def _quote_args(args: list[str]) -> str:
+    _reject_control_chars(args)
     if os.name == "nt":
         return subprocess.list2cmdline(args)
     return " ".join(shlex.quote(a) for a in args)
 
 
+_WINDOWS_PLAIN_ARG_RE = re.compile(r"[\w./:-][\w./:~-]*")
+
+
+def _windows_hook_command(argv: list[str]) -> str:
+    """Build a hook command that works in Git Bash, cmd.exe and PowerShell.
+
+    Claude Code on Windows runs hooks in Git Bash, or in PowerShell when Git Bash is missing.
+    Bash eats unquoted backslashes, so the executable uses forward slashes. It is quoted only
+    when it has to be (a space, for example): PowerShell reads a leading quoted path as text.
+    """
+    _reject_control_chars(argv)
+    args = [argv[0].replace("\\", "/"), *argv[1:]]
+    return " ".join(a if _WINDOWS_PLAIN_ARG_RE.fullmatch(a) else f'"{a}"' for a in args)
+
+
 def resolve_cli_command(subargs: list[str]) -> str:
-    """Build a cross-platform command string safe for both Windows and Linux."""
-    return _quote_args(_cli_argv(subargs))
+    """Build a hook command string safe for both Windows and Linux."""
+    argv = _cli_argv(subargs)
+    return _windows_hook_command(argv) if os.name == "nt" else _quote_args(argv)
 
 
 def _is_our_command(hook: Any) -> bool:

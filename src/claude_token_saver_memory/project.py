@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -65,8 +66,42 @@ def _normalize_remote_url(url: str) -> str:
     return u.lower()
 
 
-def detect_project_context(cwd: str | Path | None = None) -> ProjectContext:
-    """Detect Git repository root, stable project hash, and active branch."""
+def _hash_identity(identity: str) -> str:
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+
+
+def _project_hash(root: Path, prefix: str, memory_dir: Path | None) -> str:
+    """Hash `<prefix><root path>`, telling apart folders that differ only by letter case.
+
+    Up to v0.2.3 the path was always lowercased, so on Linux `~/Work/app` and `~/work/app` shared
+    one database. The lowercased (legacy) hash is still used on Windows and macOS, on any
+    case-insensitive filesystem, and for a project whose legacy database already exists in
+    `memory_dir`. The last case stops applying when the lowercase path is a different, existing
+    folder: that folder owns the legacy database.
+    """
+    path = root.as_posix()
+    legacy = _hash_identity(prefix + path.lower())
+    if os.name == "nt" or sys.platform == "darwin" or path == path.lower():
+        return legacy
+    exact = _hash_identity(prefix + path)
+    lower_root = Path(path.lower())
+    try:
+        return legacy if lower_root.samefile(root) else exact
+    except OSError:  # no folder at the lowercase path
+        pass
+    if memory_dir is None or (memory_dir / f"{exact}.db").exists():
+        return exact
+    return legacy if (memory_dir / f"{legacy}.db").exists() else exact
+
+
+def detect_project_context(
+    cwd: str | Path | None = None, *, memory_dir: Path | None = None
+) -> ProjectContext:
+    """Detect Git repository root, stable project hash, and active branch.
+
+    Pass `memory_dir` whenever the hash is used to open a database, so databases made by older
+    versions are still found (see `_project_hash`).
+    """
     if cwd is not None:
         raw_cwd = str(cwd)
         if "\x00" in raw_cwd:
@@ -89,24 +124,22 @@ def detect_project_context(cwd: str | Path | None = None) -> ProjectContext:
             "yes",
             "on",
         }
-        norm_root = root.as_posix().lower()
         if remote:
             norm_remote = _normalize_remote_url(remote)
-            identity = (
-                f"remote:{norm_remote}"
+            project_hash = (
+                _hash_identity(f"remote:{norm_remote}")
                 if share_by_remote
-                else f"remote:{norm_remote}|path:{norm_root}"
+                else _project_hash(root, f"remote:{norm_remote}|path:", memory_dir)
             )
         else:
-            identity = f"path:{norm_root}"
+            project_hash = _project_hash(root, "path:", memory_dir)
         branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], root)
         if not branch or branch == "HEAD":
             sha = _run_git(["rev-parse", "--short", "HEAD"], root)
             branch = f"detached-{sha}" if sha else "default"
     else:
         root = start
-        identity = f"dir:{start.as_posix().lower()}"
+        project_hash = _project_hash(root, "dir:", memory_dir)
         branch = "default"
 
-    project_hash = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
     return ProjectContext(root=root, project_hash=project_hash, branch=branch)

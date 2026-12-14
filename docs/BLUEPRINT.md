@@ -244,7 +244,8 @@ atomic write (temp file in the same folder, fsync, copy mode, `os.replace`); ide
 old commands, matched by the command containing the package name, and drop an entry only when nothing
 else is left in it); `--uninstall` removes only its own commands, keeps other hooks that share an entry,
 and with `--claude-md` also removes the guidance block. Command string: the console script if on PATH, else `python -m claude_token_saver_memory`,
-quoted with `list2cmdline` (Windows) or `shlex.quote` (POSIX); refuse arguments with newline, CR, or NUL.
+written with forward slashes and double-quoted only when needed (Windows, so Git Bash, cmd.exe and
+PowerShell can run them) or quoted with `shlex.quote` (POSIX); refuse arguments with newline, CR, or NUL.
 `--claude-md` adds or replaces a guidance block between
 `<!-- claude-token-saver-memory:start -->` / `<!-- claude-token-saver-memory:end -->` in `~/.claude/CLAUDE.md`.
 `--register-mcp` runs `claude mcp add -s user claude-token-saver-memory -- <cmd> serve` (15 s timeout),
@@ -276,9 +277,11 @@ Ordinary mistakes (missing `--cwd`, unreadable folder, a database from a newer r
 | `CLAUDE_MEMORY_ALLOWED_ROOTS` | launch repo root | `os.pathsep`-separated roots that every tool's `cwd` and `compact_artifact` paths must be inside. |
 | `CLAUDE_MEMORY_SHARE_BY_REMOTE` | off | Hash project by normalized remote URL only, so several checkouts share one DB. |
 
-Project identity: inside git → `remote:<normalized url>|path:<lowercase posix root>` (or remote only
+Project identity: inside git → `remote:<normalized url>|path:<posix root>` (or remote only
 when sharing by remote; path only when there is no remote); outside git → `dir:<path>`.
-`project_hash = sha256(identity)[:16]`. Remote URLs normalize https/ssh/scp forms, user info, port,
+`project_hash = sha256(identity)[:16]`. The path is lowercased on Windows, macOS and any
+case-insensitive filesystem. On Linux its case is kept (since v0.2.4), except that a project whose
+older lowercase-hash database exists keeps using it, unless the lowercase path is another real folder. Remote URLs normalize https/ssh/scp forms, user info, port,
 `.git`, and case. Branch: `rev-parse --abbrev-ref HEAD`, or `detached-<sha>`, or `default`.
 Git calls have a 3 s timeout.
 
@@ -305,7 +308,7 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 86 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 100 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases

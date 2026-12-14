@@ -78,6 +78,7 @@ def compact_artifact_content(
     lang: str | None = None
     cache_hit = False
     metric_event = f"compact_artifact_{resolved_kind}"
+    metric_recorded = False
 
     if resolved_kind == "code":
         content_hash = compute_bytes_sha256(content.encode("utf-8", errors="replace"))
@@ -92,6 +93,7 @@ def compact_artifact_content(
             metric_event = "compact_artifact_cache_hit"
         else:
             full_skeleton, lang = skeletonize_code(content, file_path=file_path, language=language)
+            compacted, _ = truncate_to_tokens(full_skeleton, max_tokens)
             if store is not None:
                 store.put_cached_artifact(
                     file_hash=f"{lang}:v{SKELETON_FORMAT}:{content_hash}",
@@ -100,15 +102,16 @@ def compact_artifact_content(
                     compacted_content=full_skeleton,
                     original_tokens=original_tokens,
                     compacted_tokens=estimate_tokens(full_skeleton),
+                    metric=(metric_event, original_tokens, estimate_tokens(compacted)),
                 )
-            compacted, _ = truncate_to_tokens(full_skeleton, max_tokens)
+                metric_recorded = True
     elif resolved_kind == "log":
         compacted = fold_log_output(content, max_tokens=max_tokens)
     else:
         compacted = compact_git_diff(content, max_tokens=max_tokens)
 
     comp_tokens = estimate_tokens(compacted)
-    if store is not None:
+    if store is not None and not metric_recorded:
         store.record_metric(metric_event, original_tokens, comp_tokens)
     return CompactResult(
         kind=resolved_kind,

@@ -31,7 +31,7 @@ def _print_json(data: dict[str, Any]) -> int:
 
 def _cmd_status(cwd: str | None) -> int:
     cfg = Config.from_env()
-    ctx = detect_project_context(cwd)
+    ctx = detect_project_context(cwd, memory_dir=cfg.memory_dir)
     db_path = cfg.db_path_for(ctx.project_hash, create_dir=False)
     base: dict[str, Any] = {
         "project_root": str(ctx.root),
@@ -66,7 +66,7 @@ def _cmd_prune(cwd: str | None, days: int, dry_run: bool, all_dbs: bool) -> int:
     cfg = Config.from_env()
     if all_dbs:
         return _cmd_prune_all(cfg, days, dry_run)
-    ctx = detect_project_context(cwd)
+    ctx = detect_project_context(cwd, memory_dir=cfg.memory_dir)
     db_path = cfg.db_path_for(ctx.project_hash, create_dir=False)
     base: dict[str, Any] = {"project_root": str(ctx.root), "db_path": str(db_path)}
     if not db_path.exists():
