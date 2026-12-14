@@ -34,6 +34,11 @@ _STACK_FRAME_RE = re.compile(
 _ERROR_LINE_RE = re.compile(
     r"(?:Error|Exception|AssertionError|FAILED|FAIL\b|Traceback|panic:|error\[E\d+\]|"
     r"error TS\d+|SyntaxError|TypeError|ValueError|KeyError|ModuleNotFoundError|"
+    # Log levels, compilers, git, npm, linkers. Bare lowercase "error" is not enough: "0 error(s)".
+    r"\b(?:ERROR|FATAL|CRITICAL)\b|\b(?:error|fatal)(?:\s+[A-Z]+\d+)?\s*:|"
+    r"\[(?:error|fatal|critical)\]|\blevel\W{1,4}(?:error|fatal|critical)\b|"
+    r"\bnpm (?:ERR!|error)|\bpanicked at\b|undefined reference|Segmentation fault|"
+    r"\b[Ff]ailed to\b|"
     r"^\s*E\s+)"
 )
 _SUMMARY_LINE_RE = re.compile(

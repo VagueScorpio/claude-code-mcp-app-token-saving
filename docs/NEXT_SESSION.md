@@ -1,4 +1,4 @@
-# Next session: after v0.2.5
+# Next session: after v0.2.6
 
 Paste this file (or point Claude Code at it) at the start of a new session.
 
@@ -11,7 +11,7 @@ Paste this file (or point Claude Code at it) at the start of a new session.
 
 | Item | State |
 | --- | --- |
-| Version | **0.2.5** on `main` |
+| Version | **0.2.6** (see `git log` / the release page for whether it is pushed) |
 | Audit | All 28 findings closed: 27 fixed, 1 kept as is (F-025). See `docs/audit/AUDIT_REPORT_v1.0.md`. |
 | Workflow | Everything is committed straight to `main`. Pushing a version bump publishes a release once CI passes. |
 
@@ -50,7 +50,7 @@ uv run pytest
 uv run claude-token-saver-memory doctor
 ```
 
-Expect 102 tests with no failures (a few are skipped depending on the system) and every `doctor` check `true`. `git pull` fetches anything pushed after the
+Expect 126 tests with no failures (a few are skipped depending on the system) and every `doctor` check `true`. `git pull` fetches anything pushed after the
 zip was made. The zip already points `origin` at the GitHub repo. If the PC isn't logged in to
 GitHub, the first push asks you to log in (Git Credential Manager on Windows, or `gh auth login`).
 
@@ -103,7 +103,9 @@ claude mcp remove -s user claude-token-saver-memory
 
 Nothing is required. The live hook check passed on Windows on 2026-12-13.
 
-1. Optional: add the next language outline (C# or Go). See `docs/HANDOFF.md` for other known gaps.
+1. Optional: the small compaction gaps, item 7 in `docs/HANDOFF.md`.
+
+New language outlines are on hold by the owner's choice.
 
 To cut a release, follow Recipe 6 in `.claude/skills/token-saver-dev/SKILL.md`.
 

@@ -28,6 +28,13 @@ SESSION_BOOTSTRAP_MAX_TOKENS = 300
 # new summaries are already capped lower, so this normally changes nothing.
 TASK_STATE_MAX_TOKENS = 150
 DEDUP_COSINE_THRESHOLD = 0.92
+# PreCompact: summary cap, the part of it a long hand-written note leaves for open todos, the size
+# of that note's details carried along (below the merge cap, so the JSON is never cut), and how
+# many transcript lines are read.
+PRE_COMPACT_SUMMARY_MAX_TOKENS = 95
+PRE_COMPACT_TODO_RESERVE_TOKENS = 35
+PRE_COMPACT_NOTE_CONTEXT_MAX_TOKENS = 4000
+PRE_COMPACT_TAIL_LINES = 2000
 MAX_HOOK_STDIN_BYTES = 2 * 1024 * 1024
 
 

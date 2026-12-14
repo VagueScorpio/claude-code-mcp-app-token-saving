@@ -445,3 +445,51 @@ def test_failed_model_load_is_retried_after_the_backoff_window(monkeypatch) -> N
     assert p.warmup() is False and calls["n"] == 1  # still inside the window: no new attempt
     clock["t"] += prov.MODEL_RETRY_AFTER_SECONDS + 1
     assert p.warmup() is True and calls["n"] == 2
+
+
+def test_near_duplicate_checkpoint_keeps_the_newest_wording(
+    tmp_path: Path, sample_repo: Path, embedder
+) -> None:
+    store = MemoryStore(tmp_path / "proj.db", embedder=embedder)
+    words = "API request timeout for the billing export client is configured in config module as"
+
+    def save(summary: str, category: str = "decision", raw: str | None = None):
+        return store.checkpoint(
+            project_hash="proj1", branch="main", project_root=sample_repo,
+            category=category, summary=summary, raw_context=raw,
+        )
+
+    first = save(f"{words} 30", raw="Vendor default.")
+    second = save(f"{words} 90")
+    assert (second.status, second.id) == ("deduplicated", first.id)
+    assert second.summary == f"{words} 90"
+
+    res = store.recall(
+        project_hash="proj1", branch="main", project_root=sample_repo, query="billing timeout 90"
+    )
+    assert [m.summary for m in res.items] == [f"{words} 90"]
+    # The replaced wording is not lost: two similar notes can be about different things.
+    raw = store.expand(memory_id=first.id, project_root=sample_repo).raw_context
+    assert "Vendor default." in raw and f"{words} 30" in raw
+
+    # The stored vector follows the new wording, so saving it again is an exact match.
+    with sqlite3.connect(tmp_path / "proj.db") as conn:
+        blob = conn.execute("SELECT embedding FROM memory_embeddings").fetchone()[0]
+    assert np.allclose(np.frombuffer(blob, dtype=np.float32), embedder.embed(f"{words} 90"))
+
+
+def test_near_duplicate_task_state_replaces_the_old_one(
+    tmp_path: Path, sample_repo: Path, embedder
+) -> None:
+    store = MemoryStore(tmp_path / "proj.db", embedder=embedder)
+    words = "login migration for the web client is moving along well and the current phase is"
+    for phase in ("two", "three"):
+        res = store.checkpoint(
+            project_hash="proj1", branch="main", project_root=sample_repo,
+            category="task_state", summary=f"{words} {phase}",
+        )
+        assert res.status == "created"
+    boot = store.get_bootstrap_context(
+        project_hash="proj1", branch="main", project_root=sample_repo
+    )
+    assert f"{words} three" in boot.text and f"{words} two" not in boot.text

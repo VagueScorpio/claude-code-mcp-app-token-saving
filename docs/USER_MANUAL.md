@@ -211,7 +211,7 @@ Exposed as the MCP tool `memory_checkpoint` when `claude-token-saver-memory serv
 2. Enforces a `100`-token cap on `summary` (truncating cleanly at whitespace boundaries if exceeded).
 3. Normalizes `file_refs` to POSIX relative paths confined inside the repository root and computes LF-normalized SHA-256 hashes via 64 KiB streaming.
 4. Generates an embedding vector (unless embeddings are disabled or unavailable) and checks active memories in the same `(project_hash, branch, category)` for exact text matches or cosine similarity `>= 0.92`.
-5. If a near-duplicate exists, merges `file_refs`, appends distinct `raw_context`, backfills missing embeddings, and returns `status: "deduplicated"`.
+5. If a near-duplicate exists, keeps the newest wording as the summary (the old one moves to `raw_context`), merges `file_refs`, appends distinct `raw_context`, backfills missing embeddings, and returns `status: "deduplicated"`.
 6. If `category == "task_state"`, retires previous active `task_state` entries on that branch (`is_active = 0`) so only the latest delta remains active.
 
 ### Inputs & Requirements
@@ -358,7 +358,7 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
 ### `claude-token-saver-memory hook session-start` & `hook pre-compact`
 - **Purpose:** Invoked automatically by Claude Code on session start and before `/compact`.
 - **`session-start`:** Reads up to `2 MiB` of JSON from `stdin` (`{"cwd": "..."}`), skips ONNX loading (`NullEmbeddingProvider`) for fast startup, and emits `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<session-bootstrap ...>...</session-bootstrap>"}}` (capped at `300` tokens) if memories exist. Always exits `0` so it never blocks Claude Code startup.
-- **`pre-compact`:** Reads `{"cwd": "...", "transcript_path": "...", "trigger": "..."}` from `stdin`, seeks backward up to `8 MiB` / `300` lines from EOF of the transcript JSONL, extracts edited files (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`), `TodoWrite` statuses, `tool_result` errors that the same tool has not recovered from, and assistant decision cue sentences (`20`–`200` chars), and saves a `task_state` checkpoint. Skips cleanly if no extractable state exists or errors are all there is; always exits `0`.
+- **`pre-compact`:** Reads `{"cwd": "...", "transcript_path": "...", "trigger": "..."}` from `stdin`, seeks backward up to `8 MiB` / `2000` lines from EOF of the transcript JSONL, extracts edited files (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, plus uncommitted files changed during the session when shell commands were used), the latest task list (`TodoWrite`, `TaskCreate`/`TaskUpdate`, or the desktop app's plan), `tool_result` errors that the same tool has not recovered from, and assistant decision cue sentences (`20`–`200` chars), and saves a `task_state` checkpoint. A task note saved with `memory_checkpoint` is kept, followed by `Since then: ...`. Skips cleanly if no extractable state exists or errors are all there is; always exits `0`.
 
 ### `claude-token-saver-memory status [--cwd <DIR>]`
 - **Purpose:** Prints JSON statistics for the repository at `--cwd` (or current directory): `project_root`, `project_hash`, `branch`, `db_exists`, `db_path`, and (when the DB exists) `sqlite_vec_enabled`, `active_memories`, `by_category`, `embeddings_stored`, `cached_artifacts`, `metric_events`, `estimated_tokens_saved`, and `schema_version`.
@@ -423,7 +423,7 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
 ### Database Tables, Saving, and Concurrency
 - SQLite runs in **WAL mode** (`PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, `PRAGMA busy_timeout=5000`, `PRAGMA foreign_keys=ON`) with short `BEGIN IMMEDIATE` write transactions so Windows file locking and concurrent hooks/MCP calls do not collide.
 - Tables stored in each `.db` file: `memories`, `memories_fts` (FTS5 synced via SQLite triggers), `memory_embeddings`, optional `memories_vec` (`vec0` virtual table), `artifact_cache`, and `token_metrics`.
-- **Duplicate Handling:** Checkpoints in the same `(project_hash, branch, category)` with identical normalized text or cosine similarity `>= 0.92` are merged rather than duplicated.
+- **Duplicate Handling:** Checkpoints in the same `(project_hash, branch, category)` with identical normalized text or cosine similarity `>= 0.92` are merged rather than duplicated; the newest wording is kept. `task_state` merges only on identical text.
 - **Superseding `task_state`:** Saving a new `task_state` on a branch marks previous active `task_state` rows on that branch as `is_active = 0` and deletes their embeddings.
 - **Deletion / Reset:** There is no built-in CLI "delete memory" or "clear DB" command. To reset memory for a single repository, run `claude-token-saver-memory status` to locate `db_path`, close Claude Code, and delete that `.db` (and any `-wal`/`-shm`) file. **Warning:** Deleting a `.db` file permanently erases all saved memories, cached AST skeletons, and token metrics for that repository.
 - **Automatic Upgrades (since v0.2.1):** Each `.db` file records its layout version (`schema_version` in `status`). When a newer release changes the layout, your existing databases are upgraded in place the first time they are opened, keeping every memory. The upgrade is all-or-nothing. If you later run an **older** release against an upgraded file, it stops with a message asking you to upgrade the package, rather than risk damaging the file.
@@ -544,7 +544,7 @@ The software degrades gracefully: if `sqlite-vec` cannot load, vector search fal
 Run `claude-token-saver-memory status` inside your repository and check `estimated_tokens_saved` and `metric_events`.
 
 **Q6: Why did `memory_checkpoint` return `"status": "deduplicated"` instead of `"created"`?**
-An active memory in the same `(project_hash, branch, category)` already had identical normalized text or cosine similarity `>= 0.92`. Rather than creating clutter, the server merged your new `file_refs` and `raw_context` into the existing entry.
+An active memory in the same `(project_hash, branch, category)` already had identical normalized text or cosine similarity `>= 0.92`. Rather than creating clutter, the server updated the existing entry with your new wording and merged your `file_refs` and `raw_context` into it. The old wording stays in `raw_context`.
 
 ---
 
@@ -664,10 +664,10 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 # Documentation Audit
 
 ## Documentation Coverage
-This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.5`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
+This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.6`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
-- Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.5: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (102 tests) plus `ruff check src tests` (clean).
+- Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.6: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (126 tests) plus `ruff check src tests` (clean).
   - All CLI commands, arguments, and JSON output fields.
   - All 4 MCP tools, parameter types, defaults, validation rules, token caps, deduplication, staleness flags, and AST/log/diff compaction.
   - Workspace confinement (`allowed_roots` / `_bound_root`), hook command quoting, 64 KiB streaming SHA-256 hashing, 5 MiB compaction cap, `MAX_AST_DEPTH = 32`, `0o700`/`0o600` POSIX permissions, `<session-bootstrap>` tag sanitization, and atomic `settings.json` / `CLAUDE.md` installation and uninstallation.

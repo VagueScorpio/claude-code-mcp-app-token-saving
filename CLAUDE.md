@@ -10,7 +10,7 @@ and shrinks big inputs (Python files, test logs, git diffs) before they enter th
 Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
 (short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
 
-- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.5**
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.6**
 - Python >= 3.11, managed with `uv`, built with Hatchling
 - Targets: **Windows (primary)** and **Linux**. Every change must work on both.
 - Originally built with Gemini Antigravity; now maintained in Claude Code.
@@ -20,7 +20,7 @@ Think of it as a filing cabinet next to the desk: Claude keeps only index cards 
 ```bash
 uv sync --group dev                       # install deps + dev tools
 uv run ruff check src tests               # lint (must pass)
-uv run pytest                             # 102 tests, a few seconds, fully offline
+uv run pytest                             # 126 tests, a few seconds, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
@@ -79,6 +79,7 @@ docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, H
 7. **Graceful fallback chain** for search: sqlite-vec -> NumPy cosine over BLOBs -> FTS5 only -> recent.
    Missing sqlite-vec, fastembed, or network must never raise to the user.
 8. **`task_state` is delta-only**: a new task_state retires (is_active=0) the previous one on that branch.
+   PreCompact carries a hand-written note along (`saved_note` in its JSON), so it is never lost.
 9. **Bootstrap text is untrusted**: run summaries through `_sanitize_bootstrap_text`, escape the branch attr.
 10. **Installer edits user files safely**: back up to `.json.bak` (first backup kept as `.json.bak.orig`),
     atomic write (temp + `os.replace`), idempotent (removes only its own commands, never another

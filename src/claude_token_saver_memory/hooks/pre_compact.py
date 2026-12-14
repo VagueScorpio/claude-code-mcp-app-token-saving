@@ -6,17 +6,28 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from claude_token_saver_memory.config import Config, read_hook_stdin_json
-from claude_token_saver_memory.db.store import MemoryStore
+from claude_token_saver_memory.config import (
+    PRE_COMPACT_NOTE_CONTEXT_MAX_TOKENS,
+    PRE_COMPACT_SUMMARY_MAX_TOKENS,
+    PRE_COMPACT_TAIL_LINES,
+    PRE_COMPACT_TODO_RESERVE_TOKENS,
+    Config,
+    read_hook_stdin_json,
+)
+from claude_token_saver_memory.db.store import RAW_CONTEXT_SEPARATOR, MemoryStore
 from claude_token_saver_memory.embeddings.provider import NullEmbeddingProvider
 from claude_token_saver_memory.files import normalize_rel_path
-from claude_token_saver_memory.project import detect_project_context
-from claude_token_saver_memory.tokens import truncate_to_tokens
+from claude_token_saver_memory.project import changed_files_since, detect_project_context
+from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
 _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+_SHELL_TOOLS = {"Bash", "PowerShell"}
+_MAX_FILES = 12
+_TASK_ID_RE = re.compile(r"Task #(\w+)")
 _DECISION_CUE_RE = re.compile(
     r"(?:decided to|root cause|fixed by|workaround|switched to|using .* instead of|next step)",
     re.IGNORECASE,
@@ -29,6 +40,88 @@ def _first_error_line(text: str) -> str:
     if len(lines) > 1 and re.fullmatch(r"Exit code \d+", lines[0]):
         return f"{lines[0]}: {lines[1]}"
     return lines[0] if lines else ""
+
+
+def _result_text(content: Any) -> str:
+    if isinstance(content, list):
+        return " ".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
+    return str(content)
+
+
+def _timestamp(entry: dict[str, Any]) -> float | None:
+    try:
+        return datetime.fromisoformat(str(entry["timestamp"])).timestamp()
+    except (KeyError, ValueError, OSError, OverflowError):
+        return None
+
+
+class _TodoTracker:
+    """Follows whichever task list the session uses; the one updated last wins.
+
+    Knows Claude Code's TodoWrite, its newer TaskCreate/TaskUpdate, and the desktop app's
+    update_plan. Every entry is {"content": ..., "status": pending | in_progress | completed}.
+    """
+
+    def __init__(self) -> None:
+        self.todos: list[dict[str, Any]] = []
+        self._tasks: dict[str, dict[str, Any]] = {}  # task id -> todo
+        self._new_tasks: dict[str, dict[str, Any]] = {}  # tool_use id -> todo without an id yet
+        self._plan: list[dict[str, Any]] = []
+
+    def tool_use(self, name: str, use_id: str, inp: dict[str, Any]) -> None:
+        if name == "TodoWrite" and isinstance(inp.get("todos"), list):
+            self.todos = [t for t in inp["todos"] if isinstance(t, dict)]
+        elif name == "TaskCreate" and inp.get("subject"):
+            self._new_tasks[use_id] = {"content": str(inp["subject"]), "status": "pending"}
+        elif name == "TaskUpdate":
+            self._update_task(str(inp.get("taskId", "")), inp)
+        elif name.endswith("__update_plan"):
+            self._update_plan(inp)
+        elif name.endswith("__wrap_up"):  # the desktop app checks off the current step
+            for todo in self._plan:
+                if todo.get("status") == "in_progress":
+                    todo["status"] = "completed"
+
+    def tool_result(self, use_id: str, text: str) -> None:
+        """TaskCreate reports the new task's id only in its result."""
+        task = self._new_tasks.pop(use_id, None)
+        match = _TASK_ID_RE.search(text) if task else None
+        if task and match:
+            self._tasks[match.group(1)] = task
+            self.todos = list(self._tasks.values())
+
+    def _update_task(self, task_id: str, inp: dict[str, Any]) -> None:
+        task = self._tasks.get(task_id)
+        if task is None:  # created before the part of the transcript we read
+            return
+        if inp.get("status") == "deleted":
+            del self._tasks[task_id]
+        else:
+            task["status"] = inp.get("status") or task["status"]
+            task["content"] = str(inp.get("subject") or task["content"])
+        self.todos = list(self._tasks.values())
+
+    def _update_plan(self, inp: dict[str, Any]) -> None:
+        if isinstance(inp.get("items"), list):
+            self._plan = [dict(t) for t in inp["items"] if isinstance(t, dict)]
+        done = inp.get("done") if isinstance(inp.get("done"), list) else []
+        for number in done:
+            self._set_step(number, "completed")
+        self._set_step(inp.get("start"), "in_progress")
+        if inp.get("advance") is True:
+            for todo in self._plan:
+                if todo.get("status") == "in_progress":
+                    todo["status"] = "completed"
+            for todo in self._plan:
+                if todo.get("status") == "pending":
+                    todo["status"] = "in_progress"
+                    break
+        if self._plan:
+            self.todos = self._plan
+
+    def _set_step(self, number: Any, status: str) -> None:
+        if isinstance(number, int) and 1 <= number <= len(self._plan):
+            self._plan[number - 1]["status"] = status
 
 
 def _read_tail_lines(
@@ -68,11 +161,14 @@ def _read_tail_lines(
 def extract_transcript_delta(
     transcript_path: Path,
     project_root: Path,
-    max_tail_lines: int = 300,
+    max_tail_lines: int = PRE_COMPACT_TAIL_LINES,
 ) -> dict[str, Any]:
-    """Deterministically extract touched files, blockers, todos, and key notes from JSONL."""
+    """Deterministically extract touched files, blockers, todos, and key notes from JSONL.
+
+    `shell_since` is the time of the first entry read if a shell tool was used, else None.
+    """
     if not transcript_path.is_file():
-        return {"files": [], "errors": [], "todos": [], "notes": []}
+        return {"files": [], "errors": [], "todos": [], "notes": [], "shell_since": None}
 
     tail = _read_tail_lines(transcript_path, max_tail_lines)
 
@@ -80,8 +176,10 @@ def extract_transcript_delta(
     seen_files: set[str] = set()
     tool_names: dict[str, str] = {}  # tool_use id -> tool name
     open_errors: list[tuple[str, str]] = []  # (tool name, first line), oldest first
-    latest_todos: list[dict[str, Any]] = []
+    todos = _TodoTracker()
     decision_notes: list[str] = []
+    first_time: float | None = None
+    shell_used = False
 
     for line in tail:
         line = line.strip()
@@ -93,6 +191,9 @@ def extract_transcript_delta(
             continue
         if not isinstance(entry, dict):
             continue
+
+        if first_time is None:
+            first_time = _timestamp(entry)
 
         msg = entry.get("message") if isinstance(entry.get("message"), dict) else entry
         role = str(msg.get("role") or entry.get("role") or entry.get("type") or "").lower()
@@ -108,7 +209,11 @@ def extract_transcript_delta(
 
             if btype == "tool_use":
                 name = str(block.get("name", ""))
-                tool_names[str(block.get("id", ""))] = name
+                use_id = str(block.get("id", ""))
+                if use_id and use_id in tool_names:
+                    continue  # transcripts can log one call twice; "advance" must count once
+                tool_names[use_id] = name
+                shell_used = shell_used or name in _SHELL_TOOLS
                 inp = block.get("input") or {}
                 if not isinstance(inp, dict):
                     continue
@@ -122,23 +227,20 @@ def extract_transcript_delta(
                         if norm not in seen_files:
                             seen_files.add(norm)
                             touched_files.append(norm)
-                elif name == "TodoWrite" and isinstance(inp.get("todos"), list):
-                    latest_todos = [t for t in inp["todos"] if isinstance(t, dict)]
+                else:
+                    todos.tool_use(name, use_id, inp)
 
             elif btype == "tool_result":
-                tool = tool_names.get(str(block.get("tool_use_id", "")), "")
+                use_id = str(block.get("tool_use_id", ""))
+                tool = tool_names.get(use_id, "")
                 if not block.get("is_error"):
+                    if tool == "TaskCreate":
+                        todos.tool_result(use_id, _result_text(block.get("content", "")))
                     # The same tool works again, so its earlier errors are no longer blockers.
                     if tool:
                         open_errors = [e for e in open_errors if e[0] != tool]
                     continue
-                err_content = block.get("content", "")
-                if isinstance(err_content, list):
-                    err_text = " ".join(
-                        str(c.get("text", "")) for c in err_content if isinstance(c, dict)
-                    )
-                else:
-                    err_text = str(err_content)
+                err_text = _result_text(block.get("content", ""))
                 error = (tool, _first_error_line(err_text)[:160])
                 if error[1] and error not in open_errors:
                     open_errors.append(error)
@@ -152,11 +254,50 @@ def extract_transcript_delta(
                             decision_notes.append(s)
 
     return {
-        "files": touched_files[-12:],
+        "files": touched_files[-_MAX_FILES:],
         "errors": [text for _, text in open_errors[-4:]],
-        "todos": latest_todos[-8:],
+        "todos": _recent_todos(todos.todos),
         "notes": decision_notes[-5:],
+        "shell_since": first_time if shell_used else None,
     }
+
+
+def _recent_todos(todos: list[dict[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
+    """At most `limit` todos: the open ones first in line, then the latest completed ones."""
+    if len(todos) <= limit:
+        return todos
+    open_idx = [i for i, t in enumerate(todos) if t.get("status") != "completed"][:limit]
+    done_idx = [i for i, t in enumerate(todos) if t.get("status") == "completed"]
+    room = limit - len(open_idx)
+    keep = set(open_idx) | set(done_idx[-room:] if room else [])
+    return [t for i, t in enumerate(todos) if i in keep]
+
+
+def _hand_written_note(summary: str, raw_context: str) -> tuple[str, str]:
+    """(summary, raw context) of the last note saved by memory_checkpoint, or ("", "").
+
+    A state this hook wrote is recognised by its JSON, which carries the hand-written note it was
+    built on. Merged contexts are joined by a separator, so the newest JSON is the last part.
+    """
+    try:
+        state = json.loads(raw_context.rsplit(RAW_CONTEXT_SEPARATOR, 1)[-1])
+    except ValueError:
+        state = None
+    if isinstance(state, dict) and "touched_files" in state and "completed_steps" in state:
+        return str(state.get("saved_note") or ""), str(state.get("saved_note_context") or "")
+    return summary, raw_context
+
+
+def _join_note_and_delta(note: str, delta: str, has_todos: bool) -> str:
+    """One summary within the cap. The note is kept whole unless open todos need some room."""
+    cap = PRE_COMPACT_SUMMARY_MAX_TOKENS
+    if not note:
+        return truncate_to_tokens(delta, cap)[0]
+    separator = " | Since then: "
+    reserve = min(PRE_COMPACT_TODO_RESERVE_TOKENS, estimate_tokens(separator + delta))
+    note, _ = truncate_to_tokens(note, cap - reserve if has_todos else cap)
+    room = cap - estimate_tokens(note + separator)
+    return f"{note}{separator}{truncate_to_tokens(delta, room)[0]}" if room >= 8 else note
 
 
 def handle_pre_compact(
@@ -173,6 +314,12 @@ def handle_pre_compact(
 
     transcript_path = Path(str(transcript_raw)).expanduser()
     delta = extract_transcript_delta(transcript_path, ctx.root)
+
+    # Edits made through shell commands leave no file path in the transcript; git knows them.
+    if delta["shell_since"] is not None:
+        changed = changed_files_since(ctx.root, delta["shell_since"])
+        edited = [f for f in delta["files"] if f not in changed]
+        delta["files"] = (edited + changed)[-_MAX_FILES:]
 
     # An error alone is not progress, and saving it would retire the branch's last real task_state.
     if not (delta["files"] or delta["todos"] or delta["notes"]):
@@ -203,7 +350,16 @@ def handle_pre_compact(
     if not summary_parts:
         return {"status": "skipped", "reason": "no extractable state in transcript"}
 
-    summary, _ = truncate_to_tokens(" | ".join(summary_parts), 95)
+    store = MemoryStore(
+        db_path=cfg.db_path_for(ctx.project_hash),
+        embedder=NullEmbeddingProvider(),
+        busy_timeout_ms=cfg.sqlite_busy_timeout_ms,
+    )
+    # A new task_state retires the previous one, so a note saved on purpose is carried along.
+    active = store.get_active_task_state(project_hash=ctx.project_hash, branch=ctx.branch)
+    note, note_context = _hand_written_note(*active) if active else ("", "")
+    note_context, _ = truncate_to_tokens(note_context, PRE_COMPACT_NOTE_CONTEXT_MAX_TOKENS)
+    summary = _join_note_and_delta(note, " | ".join(summary_parts), bool(pending))
     structured_raw = json.dumps(
         {
             "trigger": payload.get("trigger", "auto"),
@@ -213,15 +369,13 @@ def handle_pre_compact(
             "next_target_file": delta["files"][-1] if delta["files"] else None,
             "touched_files": delta["files"],
             "notes": delta["notes"],
+            "saved_note": note,
+            "saved_note_context": note_context,
         },
         indent=2,
+        ensure_ascii=False,
     )
 
-    store = MemoryStore(
-        db_path=cfg.db_path_for(ctx.project_hash),
-        embedder=NullEmbeddingProvider(),
-        busy_timeout_ms=cfg.sqlite_busy_timeout_ms,
-    )
     cp = store.checkpoint(
         project_hash=ctx.project_hash,
         branch=ctx.branch,

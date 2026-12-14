@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from claude_token_saver_memory.compaction.router import compact_artifact_content
 from claude_token_saver_memory.db.store import MemoryStore
 from claude_token_saver_memory.embeddings.provider import NullEmbeddingProvider
@@ -330,3 +332,40 @@ def test_compact_artifact_opens_at_most_two_connections(monkeypatch, tmp_path, e
     with store._connect() as (conn, _):  # noqa: SLF001
         events = [r["event_type"] for r in conn.execute("SELECT event_type FROM token_metrics")]
     assert sorted(events) == ["compact_artifact_cache_hit", "compact_artifact_code"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "2026-01-01 10:00:00 ERROR db connection refused",
+        "main.c:4:5: error: 'x' undeclared",
+        "a.cpp(3): error C2065: 'x': undeclared identifier",
+        "fatal: not a git repository",
+        "fatal error: foo.h: No such file or directory",
+        "main.o: undefined reference to `foo'",
+        "2026-01-01 CRITICAL disk full",
+        "[error] worker exited",
+        'time=10:00 level=error msg="boom"',
+        '{"level":"error","msg":"boom"}',
+        "npm error code ERESOLVE",
+        "npm ERR! code ERESOLVE",
+        "thread 'main' panicked at src/main.rs:2:5",
+        "Segmentation fault (core dumped)",
+        "Failed to compile",
+    ],
+)
+def test_log_folder_keeps_error_lines_of_common_tools(line: str) -> None:
+    from claude_token_saver_memory.compaction.log_folder import fold_log_output
+
+    noise = "\n".join(f"info step {i} done" for i in range(20))
+    out = fold_log_output(f"{noise}\n{line}\n{noise.replace('info', 'more')}\nexit code 1")
+    assert line in out
+    assert "verbose log lines]" in out
+
+
+def test_log_folder_still_omits_lines_that_only_mention_errors() -> None:
+    from claude_token_saver_memory.compaction.log_folder import fold_log_output
+
+    noise = "\n".join(f"compiled src/error_handler_{i}.py without error" for i in range(20))
+    out = fold_log_output(f"{noise}\nTypeError: boom\n" + "\n".join(f"step {i}" for i in range(9)))
+    assert "error_handler_3.py" not in out and "TypeError: boom" in out

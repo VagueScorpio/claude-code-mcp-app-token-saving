@@ -6,20 +6,50 @@ Entries before v0.2.0 were reconstructed from git history on 2026-12-10.
 
 TABLE OF CONTENTS
 -----------------
-1. v0.2.5 — Windows server hang; PreCompact saved stale errors (2026-12-13)
-2. v0.2.4 — Deferred audit items; Windows hooks fixed (2026-12-13)
-3. v0.2.3 — Independent audit fixes (2026-12-10)
-4. v0.2.2 — prune --all; automatic releases (2026-12-10)
-5. v0.2.1 — Schema versioning and migrations (2026-12-10)
-6. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
-7. v0.2.0 — Claude Code takeover files (2026-12-10)
-8. v0.1.2 — Security hardening and documentation (2026-12-06)
-9. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
-10. v0.1.0 — Release hardening (2026-12-03)
-11. v0.1.0 — Initial implementation (2026-12-03)
+1. v0.2.6 — Lost memory updates, dropped log errors, PreCompact gaps (2026-12-13)
+2. v0.2.5 — Windows server hang; PreCompact saved stale errors (2026-12-13)
+3. v0.2.4 — Deferred audit items; Windows hooks fixed (2026-12-13)
+4. v0.2.3 — Independent audit fixes (2026-12-10)
+5. v0.2.2 — prune --all; automatic releases (2026-12-10)
+6. v0.2.1 — Schema versioning and migrations (2026-12-10)
+7. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
+8. v0.2.0 — Claude Code takeover files (2026-12-10)
+9. v0.1.2 — Security hardening and documentation (2026-12-06)
+10. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
+11. v0.1.0 — Release hardening (2026-12-03)
+12. v0.1.0 — Initial implementation (2026-12-03)
 
 
-1. v0.2.5 — WINDOWS SERVER HANG; PRECOMPACT SAVED STALE ERRORS (2026-12-13)
+1. v0.2.6 — LOST MEMORY UPDATES, DROPPED LOG ERRORS, PRECOMPACT GAPS (2026-12-13)
+------------------------------------------------------------------------------
+What:
+  Four bugs found by a manual check; each was reproduced first. MCP tool schemas unchanged.
+  24 new test cases (102 -> 126).
+  - store: a checkpoint worded much like an older one no longer keeps the old text. The newest
+    summary wins; the old one moves to raw_context as "Earlier wording: ...".
+  - store: a task_state merges only with identical text; otherwise it retires the old one.
+  - log folder: ERROR/FATAL/CRITICAL levels, compiler "error:", "fatal:", npm, linker, segfault and
+    Rust panic lines are kept instead of being cut as "verbose log lines".
+  - PreCompact: a task note saved with memory_checkpoint is kept, followed by "Since then: ...".
+    Before, it was replaced by a line like "Edited: a.py".
+  - PreCompact: also reads TaskCreate/TaskUpdate, the desktop app's plan, and files changed through
+    shell commands. It reads the last 2000 transcript lines instead of 300.
+Why:
+  - store: "timeout is 30 seconds" and "timeout is 90 seconds" are 0.94 similar, above the 0.92
+    limit, so the second was dropped while the tool answered "deduplicated".
+  - PreCompact: on a real session with 79 shell commands it found nothing to save.
+How:
+  - store.checkpoint rewrites summary, token_cost and embedding of the merged row.
+  - pre_compact: _TodoTracker follows the task list updated last. Transcripts can log one call
+    twice, so calls are counted once by id. The kept note travels in the JSON as saved_note.
+  - project.changed_files_since asks git for uncommitted files, filtered by modification time.
+    Shell edits that were already committed are not listed.
+  - New limits are in config.py (PRE_COMPACT_*). No database migration.
+  - Version 0.2.5 -> 0.2.6; release notes in docs/releases/v0.2.6.md.
+
+
+
+2. v0.2.5 — WINDOWS SERVER HANG; PRECOMPACT SAVED STALE ERRORS (2026-12-13)
 ------------------------------------------------------------------------
 What:
   Found by the first live check in real Claude Code sessions. MCP tool schemas unchanged.
@@ -51,7 +81,7 @@ How:
 
 
 
-2. v0.2.4 — DEFERRED AUDIT ITEMS; WINDOWS HOOKS FIXED (2026-12-13)
+3. v0.2.4 — DEFERRED AUDIT ITEMS; WINDOWS HOOKS FIXED (2026-12-13)
 -----------------------------------------------------------------
 What:
   Closes every item v0.2.3 left open. MCP tool schemas unchanged. 13 new tests (86 -> 99).
@@ -83,7 +113,7 @@ How:
   - Version 0.2.3 -> 0.2.4; release notes in docs/releases/v0.2.4.md.
 
 
-3. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
+4. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
 -----------------------------------------------
 What:
   An outside, line-by-line audit of v0.2.2 found 28 issues (report: docs/audit/AUDIT_REPORT_v1.0.md,
@@ -147,7 +177,7 @@ How:
     notes in docs/releases/v0.2.3.md.
 
 
-4. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
+5. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
 ------------------------------------------------------
 What:
   - `claude-token-saver-memory prune --all [--days N] [--dry-run]` cleans every project database
@@ -177,7 +207,7 @@ How:
     data is never changed by that.
 
 
-5. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
+6. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
 --------------------------------------------------------
 What:
   - db/schema.py: every memory database now records its layout version in SQLite's built-in
@@ -203,7 +233,7 @@ How:
     Hooks still exit 0 (the error goes to stderr).
 
 
-6. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
+7. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
 -------------------------------------------
 Release: version 0.1.2 -> 0.2.0 (minor bump: new features, no breaking changes to tool schemas).
 Each part below was its own commit on main. Tests: 46 -> 57.
@@ -275,7 +305,7 @@ How:
     a transaction). Folding metrics keeps `estimated_tokens_saved` in `status` unchanged.
 
 
-7. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
+8. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 ---------------------------------------------------
 What:
   - Added CLAUDE.md (project memory for Claude Code).
@@ -297,7 +327,7 @@ How:
   - No code changes. Shipped as part of v0.2.0.
 
 
-8. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
+9. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
 ------------------------------------------------------------
 What:
   - Path confinement tightened (files.py, server.py): reject other drives, UNC paths, NUL bytes;
@@ -319,7 +349,7 @@ How:
   - Commits 0c5d177 (security), ec9c22d (manual), 9665569 (tutorial).
 
 
-9. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
+10. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
 ------------------------------------------------------------
 What:
   - Behavior-preserving cleanup in 20 commits tagged optimize(F-NNN): shared helpers for CLI
@@ -332,7 +362,7 @@ How:
   - Commits a040d6b .. 599021d, then 960464a bumped the version to 0.1.1.
 
 
-10. v0.1.0 — RELEASE HARDENING (2026-12-03)
+11. v0.1.0 — RELEASE HARDENING (2026-12-03)
 -------------------------------------------------
 What:
   - Hardened security, cross-platform hooks, hybrid recall, and compaction.
@@ -342,7 +372,7 @@ How:
   - Commit b0fdc88.
 
 
-11. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
+12. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
 -----------------------------------------------
 What:
   - Repository created; full MCP server implemented: four tools, SQLite FTS5 + sqlite-vec store,

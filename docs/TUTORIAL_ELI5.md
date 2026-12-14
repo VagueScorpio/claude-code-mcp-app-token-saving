@@ -107,7 +107,7 @@ claude-token-saver-memory doctor --warmup
 **What you should see (JSON output):**
 ```json
 {
-  "version": "0.2.5",
+  "version": "0.2.6",
   "sqlite_fts5": true,
   "sqlite_vec": true,
   "tree_sitter_python": true,
@@ -207,7 +207,7 @@ Claude now has 4 tiny tools it can call whenever helpful (and you can also ask C
 You don't even have to remember to save everything yourself:
 
 - **Right before `/compact` (`PreCompact` hook):**
-  The tool quietly peeks at the end of your recent chat transcript, grabs which files you edited, your todo list items, recent error messages, and key decision sentences, and saves a fresh `task_state` sticky note to your project's drawer.
+  The tool quietly peeks at the end of your recent chat transcript, grabs which files you edited, your todo list items, recent error messages, and key decision sentences, and saves a fresh `task_state` sticky note to your project's drawer. If you (or Claude) already wrote a task note by hand, it keeps that note and adds what happened since.
 - **When you open Claude Code tomorrow (`SessionStart` hook):**
   The tool instantly hands Claude a tiny `<session-bootstrap>` card (under 300 tokens) showing:
   - What task you were working on

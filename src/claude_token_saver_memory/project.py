@@ -40,6 +40,26 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
     return None
 
 
+def changed_files_since(root: Path, since: float) -> list[str]:
+    """Uncommitted and new (not ignored) files modified at or after `since`, oldest first.
+
+    Paths are relative to `root`, which must be the repository root. Empty outside a repository.
+    """
+    listed = [
+        _run_git(["diff", "--name-only", "-z", "HEAD"], root),
+        _run_git(["ls-files", "--others", "--exclude-standard", "-z"], root),
+    ]
+    found: list[tuple[float, str]] = []
+    for name in {n for out in listed if out for n in out.split("\0") if n}:
+        try:
+            mtime = (root / name).stat().st_mtime
+        except OSError:  # deleted
+            continue
+        if mtime >= since:
+            found.append((mtime, name))
+    return [name for _, name in sorted(found)]
+
+
 _SCP_REMOTE_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")
 _WIN_PATH_RE = re.compile(r"^[A-Za-z]:[/\\]")
 

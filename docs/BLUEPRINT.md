@@ -158,7 +158,7 @@ raising.
 
 | Tool | Inputs | Behavior |
 | --- | --- | --- |
-| `memory_checkpoint` | `category`, `summary`, `raw_context?`, `file_refs?` | Truncate summary to 100 tokens (warn if cut). Hash file_refs (confined to project root, POSIX paths, deduped). Dedup within same project/branch/category: exact normalized-text match, or cosine >= 0.92 with same model and dim → merge raw_context (append with `---`, then keep only the newest 8000 tokens) and file_refs, return `status: "deduplicated"` + similarity. A new `task_state` retires the previous active one on the branch. Returns id, status, token_cost, file_refs_count. |
+| `memory_checkpoint` | `category`, `summary`, `raw_context?`, `file_refs?` | Truncate summary to 100 tokens (warn if cut). Hash file_refs (confined to project root, POSIX paths, deduped). Dedup within same project/branch/category: exact normalized-text match, or cosine >= 0.92 with same model and dim → keep the newest summary (a replaced one goes to raw_context as `Earlier wording: ...`), merge raw_context (append with `---`, then keep only the newest 8000 tokens) and file_refs, return `status: "deduplicated"` + similarity. `task_state` dedups on exact text only; a new one retires the previous active one on the branch. Returns id, status, token_cost, file_refs_count. |
 | `memory_recall` | `query`, `token_budget=500` (clamped 50..2000), `category?`, `branch?` | Hybrid search (section 8). Greedy-pack results into the budget (entry cost = summary + flags + 12); a result that cannot fit
 even without flags is skipped before its files are hashed. Always return at least one result, truncated if needed. Returns `search_mode` (hybrid / fts5 / recent), tokens_used, `truncated_by_budget`, and per memory: id, category, branch, summary, `stale` flags, `expandable`. Bumps access_count and logs a progressive-disclosure metric. |
 | `memory_expand` | `memory_id`, `max_tokens=1500` (clamped 50..8000) | Return raw_context truncated to budget plus live per-file status (fresh / stale / missing / unhashed). Scoped to the current project_hash and active rows. |
@@ -205,7 +205,8 @@ so old cached outlines are not reused.
 **Logs** — strip ANSI and carriage-return progress lines; fold passing-test lines into a count;
 collapse library/internal stack frames (site-packages, node_modules, `<frozen`, `_pytest/`, etc.);
 dedupe lines by a signature that masks hex addresses, timestamps, and UUIDs (shown as `(xN)`);
-keep error, summary, and stack-frame lines (plus Python frame follow-up lines); keep only the last 6
+keep error (including `ERROR`/`FATAL`/`CRITICAL` levels, compiler `error:`, `fatal:`, npm, linker and
+Rust panic lines), summary, and stack-frame lines (plus Python frame follow-up lines); keep only the last 6
 ordinary lines when errors exist. A line that names a library path but is an error (not a frame) is
 kept. Over budget: keep the head of the log plus its last summary lines, with a
 `[... log cut to fit token budget ...]` marker between them.
@@ -230,14 +231,19 @@ no MCP server, numpy, fastembed, or tree-sitter, so a run takes roughly 70-110 m
   Contents, <= 300 tokens total: the active task_state (<= 150 tokens), up to 6 recent
   architecture/decision/bugfix memories (current branch first), and up to 4 stale-file warnings.
   Escape the branch attribute and neutralize any `<session-bootstrap` tags inside memory text.
-- **PreCompact** → `hook pre-compact`. Read the tail of `transcript_path` (last 300 lines, max 8 MiB,
+- **PreCompact** → `hook pre-compact`. Read the tail of `transcript_path` (last 2000 lines, max 8 MiB,
   by seeking back from end of file). Extract: files edited by Edit/Write/MultiEdit/NotebookEdit
-  (confined to project root), latest TodoWrite list, first lines of error tool results (dropped once the
+  (confined to project root); if Bash/PowerShell was used, also uncommitted files git lists that changed
+  since the first entry read; the task list updated last (TodoWrite, TaskCreate/TaskUpdate, or the
+  desktop app's update_plan; a call logged twice counts once); first lines of error tool results (dropped once the
   same tool succeeds again), and assistant
   sentences with decision cues ("decided to", "root cause", "fixed by", "workaround", "switched to",
   "next step", ...). Save one `task_state` memory: summary like
   `Done: ... | Next: ... | Edited: ... | Blocker: ...` (<= 95 tokens) and a JSON raw_context with
-  completed_steps, pending_steps, active_blockers, next_target_file, touched_files, notes.
+  completed_steps, pending_steps, active_blockers, next_target_file, touched_files, notes,
+  saved_note, saved_note_context. If the active task_state was written by `memory_checkpoint`, the new
+  summary is `<that note> | Since then: <delta>`; the note is cut only to leave 35 tokens for open
+  todos, and its full text and context (<= 4000 tokens) stay in raw_context, also across later runs.
   Skip the save when errors are all there is: it would retire the last real task_state.
 
 **Installer** requirements: validate existing JSON is an object; back up to `settings.json.bak` (and keep the very first backup as `settings.json.bak.orig`, never
@@ -290,7 +296,7 @@ Git calls have a 3 s timeout.
 Built-in limits (in `config.py`): summary 100, recall default 500 / max 2000, expand default 1500 /
 max 8000, compact default 600, bootstrap 300, task_state 150 (a safety net for old rows; new summaries are
 already capped at 100), merged raw_context 8000 (newest notes kept), no-declaration fallback 8000,
-dedup 0.92, hook stdin 2 MiB,
+dedup 0.92, PreCompact summary 95 / todo reserve 35 / note context 4000 / 2000 lines, hook stdin 2 MiB,
 hash file cap 50 MiB, compact file cap 5 MiB.
 
 ## 13. Security requirements
@@ -310,7 +316,7 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 102 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 126 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases

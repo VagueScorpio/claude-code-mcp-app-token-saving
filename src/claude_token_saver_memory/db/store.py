@@ -47,6 +47,7 @@ VALID_CATEGORIES = ("decision", "bugfix", "architecture", "task_state", "file_su
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
 _BOOTSTRAP_TAG_RE = re.compile(r"</?session-bootstrap\b", re.IGNORECASE)
 _RRF_K = 60.0
+RAW_CONTEXT_SEPARATOR = "\n\n---\n"  # between notes merged into one raw_context
 
 
 def _sanitize_bootstrap_text(text: str) -> str:
@@ -205,7 +206,7 @@ class MemoryStore:
         query_vec: np.ndarray | None,
     ) -> tuple[sqlite3.Row, float] | None:
         # Exact normalized summary duplicate check (works even without embeddings).
-        normalized_summary = " ".join(summary.split()).lower()
+        normalized_summary = _normalized(summary)
         rows = conn.execute(
             """
             SELECT m.*, e.embedding, e.model AS emb_model, e.dim AS emb_dim
@@ -222,7 +223,7 @@ class MemoryStore:
         best_row: sqlite3.Row | None = None
         best_sim = -1.0
         for row in rows:
-            if " ".join(str(row["summary"]).split()).lower() == normalized_summary:
+            if _normalized(str(row["summary"])) == normalized_summary:
                 return row, 1.0
             if (
                 query_vec is not None
@@ -266,34 +267,56 @@ class MemoryStore:
         query_vec = self.embedder.embed(clean_summary)
 
         with self._connect(write=True) as (conn, vec_ready):
+            # A similar task_state ("phase 2 done" -> "phase 3 done") is progress, not a repeat:
+            # only identical text merges, anything else retires the old row below.
             dup = self._find_near_duplicate(
-                conn, project_hash, branch, category, clean_summary, query_vec
+                conn, project_hash, branch, category, clean_summary,
+                None if category == "task_state" else query_vec,
             )
             if dup is not None:
                 existing_row, sim = dup
                 merged_refs = _merge_file_refs(existing_row["file_refs"], hashed_refs)
-                merged_raw = existing_row["raw_context"]
+                old_summary = str(existing_row["summary"])
+                reworded = _normalized(old_summary) != _normalized(clean_summary)
+                # Similar wording can carry a changed fact, so the newest summary wins. The old one
+                # moves to raw_context in case the two notes were about different things.
+                notes = [f"Earlier wording: {old_summary}"] if reworded else []
                 if raw_context and raw_context.strip():
+                    notes.append(raw_context.strip())
+                merged_raw = existing_row["raw_context"]
+                for note in notes:
                     if not merged_raw:
-                        merged_raw = raw_context.strip()
-                    elif raw_context.strip() not in merged_raw:
-                        merged_raw = f"{merged_raw}\n\n---\n{raw_context.strip()}"
+                        merged_raw = note
+                    elif note not in merged_raw:
+                        merged_raw = f"{merged_raw}{RAW_CONTEXT_SEPARATOR}{note}"
                         # Repeated merges must not grow one row forever; keep the newest notes.
                         merged_raw, _ = keep_last_tokens(
                             merged_raw, MAX_MERGED_RAW_CONTEXT_TOKENS, prefix="[older notes trimmed] ..."
                         )
+                if not reworded:
+                    clean_summary = old_summary
+                    token_cost = int(existing_row["token_cost"])
                 conn.execute(
                     """
                     UPDATE memories
-                    SET raw_context = ?,
+                    SET summary = ?,
+                        token_cost = ?,
+                        raw_context = ?,
                         file_refs = ?,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = ?
                     """,
-                    (merged_raw, json.dumps(merged_refs), existing_row["id"]),
+                    (
+                        clean_summary,
+                        token_cost,
+                        merged_raw,
+                        json.dumps(merged_refs),
+                        existing_row["id"],
+                    ),
                 )
                 if query_vec is not None and (
-                    existing_row["embedding"] is None
+                    reworded
+                    or existing_row["embedding"] is None
                     or existing_row["emb_model"] != self.embedder.model_name
                     or int(existing_row["emb_dim"] or 0) != int(query_vec.size)
                 ):
@@ -302,8 +325,8 @@ class MemoryStore:
                     id=str(existing_row["id"]),
                     status="deduplicated",
                     category=category,
-                    summary=str(existing_row["summary"]),
-                    token_cost=int(existing_row["token_cost"]),
+                    summary=clean_summary,
+                    token_cost=token_cost,
                     summary_truncated=was_truncated,
                     similarity=round(sim, 4),
                     file_refs=merged_refs,
@@ -668,6 +691,25 @@ class MemoryStore:
                 updated_at=str(row["updated_at"]),
             )
 
+    def get_active_task_state(
+        self, *, project_hash: str, branch: str
+    ) -> tuple[str, str] | None:
+        """(summary, raw_context) of the branch's current task_state, if any."""
+        with self._connect() as (conn, _):
+            row = conn.execute(
+                """
+                SELECT summary, raw_context FROM memories
+                WHERE project_hash = ? AND branch = ?
+                  AND category = 'task_state' AND is_active = 1
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (project_hash, branch),
+            ).fetchone()
+        if row is None:
+            return None
+        return str(row["summary"]), str(row["raw_context"] or "")
+
     def get_bootstrap_context(
         self,
         *,
@@ -938,6 +980,10 @@ class MemoryStore:
                 "metric_events": int(metric_row["events"]),
                 "estimated_tokens_saved": max(0, orig - ret),
             }
+
+
+def _normalized(summary: str) -> str:
+    return " ".join(summary.split()).lower()
 
 
 def _parse_file_refs(raw: Any) -> list[dict[str, Any]]:

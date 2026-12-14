@@ -88,7 +88,8 @@ with an old sticker runs the missing upgrade steps in order, then updates the st
 
 - Hooks read stdin with `read_hook_stdin_json()` (2 MiB cap) and must return 0 on any error.
 - SessionStart output shape: `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<session-bootstrap ...>...</session-bootstrap>"}}`; stay <= 300 tokens.
-- PreCompact reads only the tail of the transcript JSONL (300 lines / 8 MiB) and saves one `task_state`.
+- PreCompact reads only the tail of the transcript JSONL (2000 lines / 8 MiB) and saves one `task_state`.
+  It must keep a hand-written note, and count a tool call once even if the transcript logs it twice.
 - Installer: keep it idempotent, back up first, write atomically, refuse args with newline/CR/NUL.
   Test with `settings_path=tmp_path / "settings.json"` — never the real `~/.claude`.
 

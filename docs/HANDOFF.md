@@ -1,16 +1,16 @@
 # Handoff — Gemini Antigravity → Claude Code
 
 Takeover notes, first written 2026-12-10 after a full read of the v0.1.2 code, updated for v0.2.0
-through v0.2.5. Think of this as the note a mechanic leaves on the clipboard: what state the car
+through v0.2.6. Think of this as the note a mechanic leaves on the clipboard: what state the car
 is in, what was just fixed, and what still rattles.
 
-## Current state (v0.2.5)
+## Current state (v0.2.6)
 
 | Check | Result (Windows 11, 2026-12-13) |
 | --- | --- |
 | `uv sync --locked --group dev` | OK |
 | `uv run ruff check src tests` | All checks passed |
-| `uv run pytest` | 99 passed, 3 skipped (POSIX-only), offline |
+| `uv run pytest` | 123 passed, 3 skipped (POSIX-only), offline |
 | `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter Python + TypeScript, fastembed all true |
 
 - No Gemini/Antigravity-specific files are in the repo (no `GEMINI.md`, `.agent/`, `AGENTS.md`).
@@ -21,7 +21,7 @@ is in, what was just fixed, and what still rattles.
 - GitHub Actions passed on Windows and Ubuntu for Python 3.11, 3.12 and 3.13 (run for commit
   3c76019, which holds all v0.2.0 code; the release commit only changed version numbers and docs).
 
-## Done since the takeover (v0.2.0 – v0.2.5)
+## Done since the takeover (v0.2.0 – v0.2.6)
 
 | Former issue / step | What was done |
 | --- | --- |
@@ -35,6 +35,7 @@ is in, what was just fixed, and what still rattles.
 | Independent audit, 28 findings (v0.2.3) | 25 fixed (2 of them in part), 3 deferred; see `CHANGELOG.txt` v0.2.3 and `docs/audit/AUDIT_REPORT_v1.0.md`. |
 | Deferred audit items (v0.2.4) | F-008, F-019, F-021, F-028 fixed; F-025 closed as "keep as is". |
 | Live check on Windows (v0.2.5) | Server hang and PreCompact stale errors fixed; saving in one session and loading in the next confirmed in real sessions. |
+| Lost updates, dropped error lines, PreCompact gaps (v0.2.6) | Newest wording wins on a near-duplicate; more error formats kept in logs; PreCompact keeps hand-written notes and reads newer task lists and shell edits. |
 | No schema migrations (v0.2.1) | `PRAGMA user_version` + numbered steps in `db/schema.py` `MIGRATIONS`; newer DBs refused. |
 
 ## Open issues and gaps
@@ -49,13 +50,18 @@ is in, what was just fixed, and what still rattles.
 4. **Other languages** (Go, Rust, C#, Java, ...) still use the regex outline.
 5. **Windows hooks without Git Bash:** if the install path contains a space and Git for Windows is
    missing, Claude Code uses PowerShell, which cannot run the quoted hook path.
-6. **PreCompact can miss work.** It reads todos only from `TodoWrite` and edits only from the edit
-   tools. Sessions that use another task list or edit files through shell commands leave it little
-   to save. An explicit `memory_checkpoint` with category `task_state` covers this.
+6. **PreCompact can still miss work.** Shell edits that were already committed, or made outside a git
+   repository, leave it no file names. An explicit `memory_checkpoint` with category `task_state`
+   covers this.
+7. **Small compaction gaps.** Shrunk diffs don't say that a file was renamed or deleted. A log with
+   plain `ERROR` lines is auto-detected as code unless it ends in `.log`/`.out` or `kind="log"` is
+   passed. A search matched only by meaning reports `search_mode: "recent"`.
 
 ## Suggested next steps (ask the owner before starting any)
 
-1. Add the next language outline the owner uses most (C# or Go are likely candidates).
+1. Close the small compaction gaps (item 7 above).
+
+New language outlines are on hold by the owner's choice (2026-12-13). Don't suggest them.
 
 ## Where to look
 
