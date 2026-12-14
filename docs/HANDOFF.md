@@ -1,16 +1,16 @@
 # Handoff — Gemini Antigravity → Claude Code
 
 Takeover notes, first written 2026-12-10 after a full read of the v0.1.2 code, updated for v0.2.0
-through v0.2.4. Think of this as the note a mechanic leaves on the clipboard: what state the car
+through v0.2.5. Think of this as the note a mechanic leaves on the clipboard: what state the car
 is in, what was just fixed, and what still rattles.
 
-## Current state (v0.2.4)
+## Current state (v0.2.5)
 
 | Check | Result (Windows 11, 2026-12-13) |
 | --- | --- |
 | `uv sync --locked --group dev` | OK |
 | `uv run ruff check src tests` | All checks passed |
-| `uv run pytest` | 96 passed, 3 skipped (POSIX-only), offline |
+| `uv run pytest` | 99 passed, 3 skipped (POSIX-only), offline |
 | `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter Python + TypeScript, fastembed all true |
 
 - No Gemini/Antigravity-specific files are in the repo (no `GEMINI.md`, `.agent/`, `AGENTS.md`).
@@ -21,7 +21,7 @@ is in, what was just fixed, and what still rattles.
 - GitHub Actions passed on Windows and Ubuntu for Python 3.11, 3.12 and 3.13 (run for commit
   3c76019, which holds all v0.2.0 code; the release commit only changed version numbers and docs).
 
-## Done since the takeover (v0.2.0 – v0.2.4)
+## Done since the takeover (v0.2.0 – v0.2.5)
 
 | Former issue / step | What was done |
 | --- | --- |
@@ -34,6 +34,7 @@ is in, what was just fixed, and what still rattles.
 | Session can't create releases (v0.2.2) | `.github/workflows/release.yml` publishes after green CI when the version is new. |
 | Independent audit, 28 findings (v0.2.3) | 25 fixed (2 of them in part), 3 deferred; see `CHANGELOG.txt` v0.2.3 and `docs/audit/AUDIT_REPORT_v1.0.md`. |
 | Deferred audit items (v0.2.4) | F-008, F-019, F-021, F-028 fixed; F-025 closed as "keep as is". |
+| Live check on Windows (v0.2.5) | Server hang and PreCompact stale errors fixed; saving in one session and loading in the next confirmed in real sessions. |
 | No schema migrations (v0.2.1) | `PRAGMA user_version` + numbered steps in `db/schema.py` `MIGRATIONS`; newer DBs refused. |
 
 ## Open issues and gaps
@@ -48,6 +49,9 @@ is in, what was just fixed, and what still rattles.
 4. **Other languages** (Go, Rust, C#, Java, ...) still use the regex outline.
 5. **Windows hooks without Git Bash:** if the install path contains a space and Git for Windows is
    missing, Claude Code uses PowerShell, which cannot run the quoted hook path.
+6. **PreCompact can miss work.** It reads todos only from `TodoWrite` and edits only from the edit
+   tools. Sessions that use another task list or edit files through shell commands leave it little
+   to save. An explicit `memory_checkpoint` with category `task_state` covers this.
 
 ## Suggested next steps (ask the owner before starting any)
 

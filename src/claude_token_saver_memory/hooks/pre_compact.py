@@ -23,6 +23,14 @@ _DECISION_CUE_RE = re.compile(
 )
 
 
+def _first_error_line(text: str) -> str:
+    """First useful line of a tool error; a bare "Exit code N" is joined with the line after it."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) > 1 and re.fullmatch(r"Exit code \d+", lines[0]):
+        return f"{lines[0]}: {lines[1]}"
+    return lines[0] if lines else ""
+
+
 def _read_tail_lines(
     transcript_path: Path,
     max_lines: int,
@@ -70,7 +78,8 @@ def extract_transcript_delta(
 
     touched_files: list[str] = []
     seen_files: set[str] = set()
-    recent_errors: list[str] = []
+    tool_names: dict[str, str] = {}  # tool_use id -> tool name
+    open_errors: list[tuple[str, str]] = []  # (tool name, first line), oldest first
     latest_todos: list[dict[str, Any]] = []
     decision_notes: list[str] = []
 
@@ -99,6 +108,7 @@ def extract_transcript_delta(
 
             if btype == "tool_use":
                 name = str(block.get("name", ""))
+                tool_names[str(block.get("id", ""))] = name
                 inp = block.get("input") or {}
                 if not isinstance(inp, dict):
                     continue
@@ -115,7 +125,13 @@ def extract_transcript_delta(
                 elif name == "TodoWrite" and isinstance(inp.get("todos"), list):
                     latest_todos = [t for t in inp["todos"] if isinstance(t, dict)]
 
-            elif btype == "tool_result" and block.get("is_error"):
+            elif btype == "tool_result":
+                tool = tool_names.get(str(block.get("tool_use_id", "")), "")
+                if not block.get("is_error"):
+                    # The same tool works again, so its earlier errors are no longer blockers.
+                    if tool:
+                        open_errors = [e for e in open_errors if e[0] != tool]
+                    continue
                 err_content = block.get("content", "")
                 if isinstance(err_content, list):
                     err_text = " ".join(
@@ -123,9 +139,9 @@ def extract_transcript_delta(
                     )
                 else:
                     err_text = str(err_content)
-                first_line = next((ln.strip() for ln in err_text.splitlines() if ln.strip()), "")
-                if first_line and first_line not in recent_errors:
-                    recent_errors.append(first_line[:160])
+                error = (tool, _first_error_line(err_text)[:160])
+                if error[1] and error not in open_errors:
+                    open_errors.append(error)
 
             elif btype == "text" and role == "assistant":
                 text = str(block.get("text", ""))
@@ -137,7 +153,7 @@ def extract_transcript_delta(
 
     return {
         "files": touched_files[-12:],
-        "errors": recent_errors[-4:],
+        "errors": [text for _, text in open_errors[-4:]],
         "todos": latest_todos[-8:],
         "notes": decision_notes[-5:],
     }
@@ -158,7 +174,8 @@ def handle_pre_compact(
     transcript_path = Path(str(transcript_raw)).expanduser()
     delta = extract_transcript_delta(transcript_path, ctx.root)
 
-    if not any(delta.values()):
+    # An error alone is not progress, and saving it would retire the branch's last real task_state.
+    if not (delta["files"] or delta["todos"] or delta["notes"]):
         return {"status": "skipped", "reason": "no extractable state in transcript"}
 
     completed = [
@@ -179,10 +196,10 @@ def handle_pre_compact(
         summary_parts.append(f"Next: {'; '.join(pending[:2])}")
     if delta["files"]:
         summary_parts.append(f"Edited: {', '.join(delta['files'][-4:])}")
-    if delta["errors"]:
-        summary_parts.append(f"Blocker: {delta['errors'][-1][:80]}")
     if not summary_parts and delta["notes"]:
         summary_parts.append(delta["notes"][-1])
+    if summary_parts and delta["errors"]:
+        summary_parts.append(f"Blocker: {delta['errors'][-1][:80]}")
     if not summary_parts:
         return {"status": "skipped", "reason": "no extractable state in transcript"}
 

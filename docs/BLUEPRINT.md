@@ -232,11 +232,13 @@ no MCP server, numpy, fastembed, or tree-sitter, so a run takes roughly 70-110 m
   Escape the branch attribute and neutralize any `<session-bootstrap` tags inside memory text.
 - **PreCompact** → `hook pre-compact`. Read the tail of `transcript_path` (last 300 lines, max 8 MiB,
   by seeking back from end of file). Extract: files edited by Edit/Write/MultiEdit/NotebookEdit
-  (confined to project root), latest TodoWrite list, first lines of error tool results, and assistant
+  (confined to project root), latest TodoWrite list, first lines of error tool results (dropped once the
+  same tool succeeds again), and assistant
   sentences with decision cues ("decided to", "root cause", "fixed by", "workaround", "switched to",
   "next step", ...). Save one `task_state` memory: summary like
   `Done: ... | Next: ... | Edited: ... | Blocker: ...` (<= 95 tokens) and a JSON raw_context with
   completed_steps, pending_steps, active_blockers, next_target_file, touched_files, notes.
+  Skip the save when errors are all there is: it would retire the last real task_state.
 
 **Installer** requirements: validate existing JSON is an object; back up to `settings.json.bak` (and keep the very first backup as `settings.json.bak.orig`, never
 overwritten);
@@ -308,7 +310,7 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 99 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 102 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases

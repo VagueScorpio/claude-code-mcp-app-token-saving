@@ -287,6 +287,56 @@ def test_pre_compact_ignores_user_questions_and_seeks_tail(sample_repo: Path, tm
     assert delta["notes"] == ["We decided to switch to token-bucket rate limiting for stability."]
 
 
+def _tool_call(call_id: str, name: str, result: str, *, is_error: bool, **inp) -> list[dict]:
+    use = {"type": "tool_use", "id": call_id, "name": name, "input": inp}
+    res = {"type": "tool_result", "tool_use_id": call_id, "is_error": is_error, "content": result}
+    return [
+        {"message": {"role": "assistant", "content": [use]}},
+        {"message": {"role": "user", "content": [res]}},
+    ]
+
+
+def _write_jsonl(path: Path, events: list[dict]) -> Path:
+    path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    return path
+
+
+def test_pre_compact_drops_errors_the_same_tool_recovered_from(
+    sample_repo: Path, tmp_path: Path
+) -> None:
+    events = [
+        *_tool_call("1", "Bash", "Exit code 2\nls: cannot access 'x'", is_error=True),
+        *_tool_call("2", "Edit", "String not found", is_error=True, file_path="src/auth.py"),
+        *_tool_call("3", "Bash", "ok", is_error=False),
+    ]
+    path = _write_jsonl(tmp_path / "t.jsonl", events)
+    assert extract_transcript_delta(path, sample_repo)["errors"] == ["String not found"]
+
+    # Still failing at the end: kept, and "Exit code N" carries the line that explains it.
+    events += _tool_call("4", "Bash", "Exit code 1\nFAILED tests/test_a.py", is_error=True)
+    _write_jsonl(path, events)
+    assert extract_transcript_delta(path, sample_repo)["errors"] == [
+        "String not found",
+        "Exit code 1: FAILED tests/test_a.py",
+    ]
+
+
+def test_pre_compact_error_alone_does_not_replace_task_state(
+    temp_config, sample_repo: Path, tmp_path: Path
+) -> None:
+    def run(events: list[dict]) -> dict:
+        path = _write_jsonl(tmp_path / "t.jsonl", events)
+        payload = {"cwd": str(sample_repo), "transcript_path": str(path)}
+        return handle_pre_compact(payload, config=temp_config)
+
+    good = _tool_call("1", "Edit", "ok", is_error=False, file_path="src/auth.py")
+    assert run(good)["status"] == "created"
+    assert run(_tool_call("2", "Bash", "no verdict", is_error=True))["status"] == "skipped"
+
+    ss = handle_session_start({"cwd": str(sample_repo)}, config=temp_config)
+    assert "Edited: src/auth.py" in ss["hookSpecificOutput"]["additionalContext"]
+
+
 def test_cli_doctor_and_status_smoke(monkeypatch, tmp_path: Path, sample_repo: Path, capsys) -> None:
     monkeypatch.setenv("CLAUDE_MEMORY_DIR", str(tmp_path / "mem"))
     assert main(["doctor"]) == 0

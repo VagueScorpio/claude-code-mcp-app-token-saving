@@ -6,19 +6,52 @@ Entries before v0.2.0 were reconstructed from git history on 2026-12-10.
 
 TABLE OF CONTENTS
 -----------------
-1. v0.2.4 — Deferred audit items; Windows hooks fixed (2026-12-13)
-2. v0.2.3 — Independent audit fixes (2026-12-10)
-3. v0.2.2 — prune --all; automatic releases (2026-12-10)
-4. v0.2.1 — Schema versioning and migrations (2026-12-10)
-5. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
-6. v0.2.0 — Claude Code takeover files (2026-12-10)
-7. v0.1.2 — Security hardening and documentation (2026-12-06)
-8. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
-9. v0.1.0 — Release hardening (2026-12-03)
-10. v0.1.0 — Initial implementation (2026-12-03)
+1. v0.2.5 — Windows server hang; PreCompact saved stale errors (2026-12-13)
+2. v0.2.4 — Deferred audit items; Windows hooks fixed (2026-12-13)
+3. v0.2.3 — Independent audit fixes (2026-12-10)
+4. v0.2.2 — prune --all; automatic releases (2026-12-10)
+5. v0.2.1 — Schema versioning and migrations (2026-12-10)
+6. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
+7. v0.2.0 — Claude Code takeover files (2026-12-10)
+8. v0.1.2 — Security hardening and documentation (2026-12-06)
+9. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
+10. v0.1.0 — Release hardening (2026-12-03)
+11. v0.1.0 — Initial implementation (2026-12-03)
 
 
-1. v0.2.4 — DEFERRED AUDIT ITEMS; WINDOWS HOOKS FIXED (2026-12-13)
+1. v0.2.5 — WINDOWS SERVER HANG; PRECOMPACT SAVED STALE ERRORS (2026-12-13)
+------------------------------------------------------------------------
+What:
+  Found by the first live check in real Claude Code sessions. MCP tool schemas unchanged.
+  3 new tests (99 -> 102).
+  - server (Windows): the MCP server no longer hangs on the first memory_checkpoint.
+  - project (Windows): git no longer times out on the server's stdin pipe. In v0.2.2 that made the
+    server use branch "default" and a separate database from the hooks. Memories saved that way
+    stay in ~/.claude/mcp-memory but are not loaded.
+  - PreCompact: an error is dropped once the same tool works again later in the transcript.
+  - PreCompact: an error alone no longer saves a task_state. Errors are still added when there are
+    edits, todos or decision notes to save.
+  - PreCompact: "Exit code N" is saved together with the line that explains it.
+  - tests: no test can read the real ~/.claude/mcp-memory any more.
+Why:
+  - Hang: a server thread is always waiting on the stdin pipe. Loading numpy inside a tool call
+    makes Windows query that same pipe, which waits for the thread, forever. The lazy imports
+    added in v0.2.3 moved the numpy import into the tool call.
+  - PreCompact: a real compaction saved a passing tool error as the "Active Task". A new
+    task_state retires the previous one, so this could also replace a good one.
+  - tests: a hook test read the owner's real database and failed once that database had memories.
+How:
+  - config.detach_stdin_for_serve gives the server a private copy of the pipe and points standard
+    input at NUL; git is started with stdin=DEVNULL.
+  - tests/test_stdio_server.py runs the real server process. Run against v0.2.3 and v0.2.4 it
+    reports the hang; against v0.2.2 it reports the wrong branch.
+  - pre_compact.extract_transcript_delta matches tool results to tool names by tool_use id.
+  - conftest.py sets CLAUDE_MEMORY_DIR to a temp folder for every test.
+  - Version 0.2.4 -> 0.2.5; release notes in docs/releases/v0.2.5.md.
+
+
+
+2. v0.2.4 — DEFERRED AUDIT ITEMS; WINDOWS HOOKS FIXED (2026-12-13)
 -----------------------------------------------------------------
 What:
   Closes every item v0.2.3 left open. MCP tool schemas unchanged. 13 new tests (86 -> 99).
@@ -50,7 +83,7 @@ How:
   - Version 0.2.3 -> 0.2.4; release notes in docs/releases/v0.2.4.md.
 
 
-2. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
+3. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
 -----------------------------------------------
 What:
   An outside, line-by-line audit of v0.2.2 found 28 issues (report: docs/audit/AUDIT_REPORT_v1.0.md,
@@ -114,7 +147,7 @@ How:
     notes in docs/releases/v0.2.3.md.
 
 
-3. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
+4. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
 ------------------------------------------------------
 What:
   - `claude-token-saver-memory prune --all [--days N] [--dry-run]` cleans every project database
@@ -144,7 +177,7 @@ How:
     data is never changed by that.
 
 
-4. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
+5. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
 --------------------------------------------------------
 What:
   - db/schema.py: every memory database now records its layout version in SQLite's built-in
@@ -170,7 +203,7 @@ How:
     Hooks still exit 0 (the error goes to stderr).
 
 
-5. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
+6. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
 -------------------------------------------
 Release: version 0.1.2 -> 0.2.0 (minor bump: new features, no breaking changes to tool schemas).
 Each part below was its own commit on main. Tests: 46 -> 57.
@@ -242,7 +275,7 @@ How:
     a transaction). Folding metrics keeps `estimated_tokens_saved` in `status` unchanged.
 
 
-6. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
+7. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 ---------------------------------------------------
 What:
   - Added CLAUDE.md (project memory for Claude Code).
@@ -264,7 +297,7 @@ How:
   - No code changes. Shipped as part of v0.2.0.
 
 
-7. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
+8. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
 ------------------------------------------------------------
 What:
   - Path confinement tightened (files.py, server.py): reject other drives, UNC paths, NUL bytes;
@@ -286,7 +319,7 @@ How:
   - Commits 0c5d177 (security), ec9c22d (manual), 9665569 (tutorial).
 
 
-8. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
+9. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
 ------------------------------------------------------------
 What:
   - Behavior-preserving cleanup in 20 commits tagged optimize(F-NNN): shared helpers for CLI
@@ -299,7 +332,7 @@ How:
   - Commits a040d6b .. 599021d, then 960464a bumped the version to 0.1.1.
 
 
-9. v0.1.0 — RELEASE HARDENING (2026-12-03)
+10. v0.1.0 — RELEASE HARDENING (2026-12-03)
 -------------------------------------------------
 What:
   - Hardened security, cross-platform hooks, hybrid recall, and compaction.
@@ -309,7 +342,7 @@ How:
   - Commit b0fdc88.
 
 
-10. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
+11. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
 -----------------------------------------------
 What:
   - Repository created; full MCP server implemented: four tools, SQLite FTS5 + sqlite-vec store,

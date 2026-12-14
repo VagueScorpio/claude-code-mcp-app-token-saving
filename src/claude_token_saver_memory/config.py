@@ -97,6 +97,23 @@ def configure_utf8_stdio() -> None:
                 pass
 
 
+def detach_stdin_for_serve() -> None:
+    """Windows: move the MCP input pipe off the process's standard input handle.
+
+    The server always has a thread blocked reading stdin. Loading a native library (numpy,
+    onnxruntime) or starting a child process makes the C runtime query the standard input handle,
+    which waits for that read to finish, so a tool call that lazily imports numpy hangs. After
+    this, `sys.stdin` reads a private copy of the pipe and the standard handle points at NUL.
+    """
+    if os.name != "nt" or sys.stdin is None:
+        return
+    private_fd = os.dup(sys.stdin.fileno())
+    null_fd = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null_fd, 0)
+    os.close(null_fd)
+    sys.stdin = open(private_fd, encoding="utf-8", errors="replace")  # noqa: SIM115
+
+
 def read_hook_stdin_json(max_bytes: int = MAX_HOOK_STDIN_BYTES) -> dict[str, Any]:
     """Configure UTF-8 stdio and parse a size-bounded JSON object from non-TTY stdin."""
     configure_utf8_stdio()

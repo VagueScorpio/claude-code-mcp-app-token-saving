@@ -36,6 +36,12 @@ class DeterministicEmbedder:
         return normalize_vector(vec)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_memory_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test away from the real ~/.claude/mcp-memory (the default memory dir)."""
+    monkeypatch.setenv("CLAUDE_MEMORY_DIR", str(tmp_path / "default-mcp-memory"))
+
+
 @pytest.fixture()
 def embedder() -> DeterministicEmbedder:
     return DeterministicEmbedder()

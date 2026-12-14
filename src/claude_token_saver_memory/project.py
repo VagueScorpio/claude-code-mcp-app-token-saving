@@ -24,6 +24,7 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
         proc = subprocess.run(
             ["git", *args],
             cwd=str(cwd),
+            stdin=subprocess.DEVNULL,  # never share the MCP server's stdin pipe with git
             capture_output=True,
             text=True,
             encoding="utf-8",
