@@ -14,7 +14,7 @@ from claude_token_saver_memory.compaction.ast_python import (
 from claude_token_saver_memory.compaction.diff_compactor import compact_git_diff
 from claude_token_saver_memory.compaction.log_folder import fold_log_output
 from claude_token_saver_memory.compaction.outline_fit import fit_outline
-from claude_token_saver_memory.config import DEFAULT_COMPACT_MAX_TOKENS
+from claude_token_saver_memory.config import AUTO_COMPACT_TOKENS, DEFAULT_COMPACT_MAX_TOKENS
 from claude_token_saver_memory.db.store import MemoryStore
 from claude_token_saver_memory.files import compute_bytes_sha256
 from claude_token_saver_memory.tokens import estimate_tokens
@@ -100,7 +100,7 @@ def compact_artifact_content(
     content: str,
     kind: str = "auto",
     file_path: str | None = None,
-    max_tokens: int = DEFAULT_COMPACT_MAX_TOKENS,
+    max_tokens: int = AUTO_COMPACT_TOKENS,
     store: MemoryStore | None = None,
 ) -> CompactResult:
     """Compact source code, logs, or diffs with SHA-256 AST skeleton caching."""
@@ -109,6 +109,8 @@ def compact_artifact_content(
         raise ValueError(f"Invalid kind '{kind}'. Expected 'auto', 'code', 'log', or 'diff'.")
 
     original_tokens = estimate_tokens(content)
+    if max_tokens <= 0 and resolved_kind != "code":  # fit_outline picks the size for code
+        max_tokens = DEFAULT_COMPACT_MAX_TOKENS
     lang: str | None = None
     cache_hit = False
     metric_event = f"compact_artifact_{resolved_kind}"

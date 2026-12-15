@@ -15,6 +15,7 @@ from mcp.server.fastmcp import FastMCP
 
 from claude_token_saver_memory.compaction.router import compact_artifact_content
 from claude_token_saver_memory.config import (
+    AUTO_COMPACT_TOKENS,
     COMPACT_MIN_SAVING,
     COMPACT_MIN_SAVING_TOKENS,
     COMPACT_STATS_MIN_TOKENS,
@@ -206,7 +207,7 @@ class MemoryService:
         content: str | None = None,
         file_path: str | None = None,
         kind: ArtifactKindLiteral = "auto",
-        max_tokens: int = DEFAULT_COMPACT_MAX_TOKENS,
+        max_tokens: int = AUTO_COMPACT_TOKENS,
         save_summary: bool = False,
         cwd: str | None = None,
     ) -> dict[str, Any]:
@@ -260,7 +261,7 @@ class MemoryService:
                 "cache_hit": res.cache_hit,
             }
         payload["content"] = res.compacted_content
-        if res.original_tokens <= max_tokens:
+        if res.original_tokens <= (max_tokens if max_tokens > 0 else DEFAULT_COMPACT_MAX_TOKENS):
             # When compacting saves little, send the input itself: nobody has to read it again.
             whole = {"kind": res.kind, "complete": True, "content": source_text}
             cost = estimate_result_tokens(whole)
@@ -307,7 +308,7 @@ def create_server(
         ),
         (
             service.compact_artifact,
-            "Compress code (AST skeleton + SHA-256 cache), logs (dedup/fold), or git diffs to save context tokens.",
+            "Compress code (AST skeleton + SHA-256 cache), logs (dedup/fold), or git diffs to save context tokens. max_tokens 0 = auto.",
         ),
     ):
         mcp.tool(description=desc)(fn)

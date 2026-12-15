@@ -8,6 +8,11 @@ from __future__ import annotations
 
 import re
 
+from claude_token_saver_memory.config import (
+    COMPACT_OUTLINE_MAX_TOKENS,
+    COMPACT_OUTLINE_SIGNATURE_TOKENS,
+    DEFAULT_COMPACT_MAX_TOKENS,
+)
 from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
 _KEYWORD_DEF_RE = re.compile(
@@ -22,6 +27,7 @@ _NOT_NAMES = frozenset(
 )
 _LINE_NO_RE = re.compile(r"^L(\d+): ")
 _FILLER_RE = re.compile(r"^\s*(?:\.\.\.|# \.\.\. \(\d+ lines omitted\))\s*$")
+_NAMES_LABEL = "# Not shown (name:line): "
 _PY_DOC_RE = re.compile(r"^\s*[rRbBuU]?(\"\"\"|''')")
 
 
@@ -82,11 +88,12 @@ def _source_lines(source: str, names: list[str]) -> list[int | None]:
     return found
 
 
+def _header(cut: int, limit: int, need: int) -> str:
+    return f"# Cut to fit max_tokens={limit}: {cut} more definitions; max_tokens={need} shows all."
+
+
 def _footer(hidden: list[tuple[str, int | None]], limit: int, need: int, room: int) -> str | None:
-    header = (
-        f"# Cut to fit max_tokens={limit}: {len(hidden)} more definitions; "
-        f"max_tokens={need} shows all."
-    )
+    header = _header(len(hidden), limit, need)
     if estimate_tokens(header) > room:
         return None
     names: list[str] = []
@@ -94,7 +101,7 @@ def _footer(hidden: list[tuple[str, int | None]], limit: int, need: int, room: i
     for name, number in hidden:
         names.append(f"{name}:{number}" if number else name)
         rest = len(hidden) - len(names)
-        text = f"{header}\n# Not shown (name:line): {', '.join(names)}" + (
+        text = f"{header}\n{_NAMES_LABEL}{', '.join(names)}" + (
             f", +{rest} more" if rest else ""
         )
         if estimate_tokens(text) > room:
@@ -104,8 +111,15 @@ def _footer(hidden: list[tuple[str, int | None]], limit: int, need: int, room: i
 
 
 def fit_outline(outline: str, source: str, max_tokens: int) -> str:
-    """Return the outline within max_tokens, saying what was cut and where it is."""
-    if estimate_tokens(outline) <= max_tokens:
+    """Return the outline within max_tokens, saying what was cut and where it is.
+
+    max_tokens <= 0 picks the size: the default, or as much as naming every definition takes.
+    """
+    auto = max_tokens <= 0
+    if auto:
+        max_tokens = DEFAULT_COMPACT_MAX_TOKENS
+    need = estimate_tokens(outline)
+    if need <= max_tokens:
         return outline
     lines = _dense_lines(outline)
     dense = "\n".join(lines)
@@ -115,16 +129,37 @@ def fit_outline(outline: str, source: str, max_tokens: int) -> str:
     def_rows = [(i, name) for i, line in enumerate(lines) if (name := _def_name(line))]
     numbers = _source_lines(source, [name for _, name in def_rows])
     defs = [(i, name, number) for (i, name), number in zip(def_rows, numbers, strict=True)]
-    need = estimate_tokens(outline)
+
+    def every_name(count: int) -> str:
+        """The footer for an outline cut after `count` lines, however long it gets."""
+        hidden = [(name, number) for i, name, number in defs if i >= count]
+        listed = ", ".join(f"{name}:{number}" if number else name for name, number in hidden)
+        return f"{_header(len(hidden), max_tokens, need)}\n{_NAMES_LABEL}{listed}"
+
+    if auto:
+        wanted = estimate_tokens(every_name(0)) + COMPACT_OUTLINE_SIGNATURE_TOKENS
+        max_tokens = min(max(max_tokens, wanted), COMPACT_OUTLINE_MAX_TOKENS)
+        if need <= max_tokens:
+            return outline
+        if estimate_tokens(dense) <= max_tokens:
+            return dense
 
     def head(count: int) -> str:
         return "\n".join(lines[:count])
 
-    # The start of the outline takes up to half the budget; the list of cut names gets the rest.
+    # Names first: the start of the outline gets what a full list of the cut names leaves over.
+    # If not every name fits anyway, it takes up to half.
+    all_named = estimate_tokens(every_name(0)) <= max_tokens
+
+    def fits(count: int) -> bool:
+        if all_named:
+            return estimate_tokens(f"{head(count)}\n{every_name(count)}") < max_tokens
+        return estimate_tokens(head(count)) <= max_tokens // 2
+
     lo, hi = 0, len(lines)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if estimate_tokens(head(mid)) <= max_tokens // 2:
+        if fits(mid):
             lo = mid
         else:
             hi = mid - 1

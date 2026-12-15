@@ -23,6 +23,11 @@ MAX_EXPAND_MAX_TOKENS = 8000
 # Cap for raw_context after a deduplicated checkpoint merges new notes in (newest text kept).
 MAX_MERGED_RAW_CONTEXT_TOKENS = MAX_EXPAND_MAX_TOKENS
 DEFAULT_COMPACT_MAX_TOKENS = 600
+# max_tokens=0 (the tool's default): 600, but a code outline may grow until it names every
+# definition and has this much room for signatures, up to the maximum.
+AUTO_COMPACT_TOKENS = 0
+COMPACT_OUTLINE_SIGNATURE_TOKENS = 300
+COMPACT_OUTLINE_MAX_TOKENS = 2500
 # A compacted result that saves less than either of these is replaced by the whole input.
 COMPACT_MIN_SAVING = 0.2
 COMPACT_MIN_SAVING_TOKENS = 25

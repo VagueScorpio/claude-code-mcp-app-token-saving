@@ -594,3 +594,45 @@ def test_line_numbers_count_only_newlines() -> None:
     assert re.search(rf"(class|def) {name}\b", source.split("\n")[int(line) - 1])
     diff = _diff({"a.py": 1}).replace("+a_0 = ", "+page = '\x0c' + ")
     assert "+page = '\x0c' + compute" in compact_artifact_content(content=diff, kind="diff").compacted_content
+
+
+def test_default_outline_of_a_large_file_names_every_definition() -> None:
+    import re
+
+    from claude_token_saver_memory.config import COMPACT_OUTLINE_MAX_TOKENS
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    source = _big_python(60, 3)
+    out = compact_artifact_content(content=source, file_path="billing.py").compacted_content
+    assert 600 < estimate_tokens(out) <= COMPACT_OUTLINE_MAX_TOKENS
+    assert estimate_tokens(out) < estimate_tokens(source) / 3
+    assert all(re.search(rf"\b{name}\b", out) for name in _defined(source))
+    assert "def charge_0_0(self, account: str, cents: int) -> bool:" in out  # signatures first
+
+    # An explicit size still holds, and so does the cap for a file with too many names.
+    small = compact_artifact_content(content=source, file_path="billing.py", max_tokens=600)
+    assert estimate_tokens(small.compacted_content) <= 600
+    huge = compact_artifact_content(content=_big_python(500, 3), file_path="b.py").compacted_content
+    assert estimate_tokens(huge) <= COMPACT_OUTLINE_MAX_TOKENS
+    assert re.search(r", \+\d+ more$", huge)
+
+
+def test_names_come_before_signatures_when_every_name_fits() -> None:
+    import re
+
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    source = _big_python(14, 3)
+    out = compact_artifact_content(content=source, file_path="b.py", max_tokens=600).compacted_content
+    assert estimate_tokens(out) <= 600 and "# Cut to fit" in out
+    assert all(re.search(rf"\b{name}\b", out) for name in _defined(source))
+
+
+def test_default_size_of_logs_and_diffs_stays_600() -> None:
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    diff = _diff({f"src/mod_{i}.py": 200 for i in range(20)})
+    log = "\n".join(f"2026-12-14 10:00:{i % 60:02d} ERROR job {i} failed with code {i}" for i in range(900))
+    for content, kind in ((diff, "diff"), (log, "log")):
+        out = compact_artifact_content(content=content, kind=kind).compacted_content
+        assert 0 < estimate_tokens(out) <= 600

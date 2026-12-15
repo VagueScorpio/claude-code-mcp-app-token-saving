@@ -163,7 +163,7 @@ raising.
 | `memory_recall` | `query`, `token_budget=500` (clamped 100..2000), `category?`, `branch?` | Hybrid search (section 8). Greedy-pack results so the whole JSON result (indented by 2, as the SDK sends it) fits the budget; a result that cannot fit
 even without flags is skipped before its files are hashed. Always return at least one result: flags shortened to a count, then the summary cut. Returns `branch`, `search_mode` (hybrid / fts5 / vector / recent), `tokens_used` (size of the whole result), `token_budget`, `truncated_by_budget`, and per memory: id, category, summary, plus `branch` if it differs, `stale` flags if any, `expandable: true` if raw_context exists. Bumps access_count and logs a progressive-disclosure metric. |
 | `memory_expand` | `memory_id`, `max_tokens=1500` (clamped 50..8000) | Return raw_context truncated to budget plus live per-file status (fresh / stale / missing / unhashed). Scoped to the current project_hash and active rows. |
-| `compact_artifact` | `content?` or `file_path?`, `kind=auto|code|log|diff`, `max_tokens=600`, `save_summary=false` | Compact via section 9. File reads are confined to allowed roots and capped at 5 MiB. Returns kind, language, original/compacted tokens, savings_pct, cache_hit, content. Inputs under 300 tokens get only kind and content. If compacting saves less than 20% or 25 tokens, the whole input is returned with `complete: true`. With `save_summary`, also store a `file_summary` memory and return its id. Errors come back as `{"error": ...}`. |
+| `compact_artifact` | `content?` or `file_path?`, `kind=auto|code|log|diff`, `max_tokens=0` (automatic), `save_summary=false` | Compact via section 9. File reads are confined to allowed roots and capped at 5 MiB. Returns kind, language, original/compacted tokens, savings_pct, cache_hit, content. Inputs under 300 tokens get only kind and content. If compacting saves less than 20% or 25 tokens, the whole input is returned with `complete: true`. With `save_summary`, also store a `file_summary` memory and return its id. Errors come back as `{"error": ...}`. |
 
 ## 8. Search and ranking (memory_recall)
 
@@ -195,7 +195,7 @@ Recursion depth cap 32. Languages without a grammar use a regex outline (`L<n>: 
 `# ... (N lines omitted)`); a file with no declarations at all is returned as-is, or, above 8000
 tokens, as its start behind a `[no declarations found; ...]` note. Language registry: `register_skeletonizer(lang, exts, fn)`.
 
-**Fitting to `max_tokens`** (`compaction/outline_fit.py`, applied after the cache, so the cache keeps the whole outline): When the outline is longer than `max_tokens`, docstrings, JSDoc and `...` stubs go first. If it is still too long, the start of the outline is kept (up to half the budget) and the rest of the budget lists what was cut: `# Cut to fit max_tokens=600: 280 more definitions; max_tokens=6375 shows all.` followed by `# Not shown (name:line): run_a_5_1:188, ...`. Read just those lines, or call again with the larger `max_tokens`.
+**Fitting to `max_tokens`** (`compaction/outline_fit.py`, applied after the cache, so the cache keeps the whole outline): When the outline is longer than `max_tokens`, docstrings, JSDoc and `...` stubs go first. If it is still too long, the rest is listed by name and line, and the start of the outline gets the room that leaves (up to half the budget if not every name fits): `# Cut to fit max_tokens=600: 280 more definitions; max_tokens=6375 shows all.` followed by `# Not shown (name:line): run_a_5_1:188, ...`. Read just those lines, or call again with the larger `max_tokens`. With `max_tokens=0`, the limit is 600, or the size of the full name list plus 300 tokens for signatures, at most 2500.
 
 TypeScript/JavaScript (`compaction/ast_typescript.py`, one `tree-sitter-typescript` package): `.ts/.mts/.cts`
 use the TypeScript grammar; `.tsx` and `.js/.jsx/.mjs/.cjs` use the TSX grammar (parses JSX and plain JS).
@@ -301,7 +301,7 @@ older lowercase-hash database exists keeps using it, unless the lowercase path i
 Git calls have a 3 s timeout.
 
 Built-in limits (in `config.py`): summary 100, recall default 500 / max 2000, expand default 1500 /
-max 8000, compact default 600, bootstrap 300, task_state 150 (a safety net for old rows; new summaries are
+max 8000, compact default 600 (code outlines up to 2500), bootstrap 300, task_state 150 (a safety net for old rows; new summaries are
 already capped at 100), merged raw_context 8000 (newest notes kept), no-declaration fallback 8000,
 dedup 0.92, PreCompact summary 95 / todo reserve 35 / note context 4000 / 2000 lines, hook stdin 2 MiB,
 hash file cap 50 MiB, compact file cap 5 MiB.
@@ -323,7 +323,7 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 164 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 167 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases

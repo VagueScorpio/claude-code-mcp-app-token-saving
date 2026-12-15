@@ -32,7 +32,12 @@ from claude_token_saver_memory import __version__
 from claude_token_saver_memory.compaction.ast_python import detect_code_language, skeletonize_code
 from claude_token_saver_memory.compaction.outline_fit import fit_outline
 from claude_token_saver_memory.compaction.router import detect_artifact_kind
-from claude_token_saver_memory.config import MAX_RECALL_BUDGET, MIN_RECALL_BUDGET
+from claude_token_saver_memory.config import (
+    COMPACT_OUTLINE_MAX_TOKENS,
+    DEFAULT_COMPACT_MAX_TOKENS,
+    MAX_RECALL_BUDGET,
+    MIN_RECALL_BUDGET,
+)
 from claude_token_saver_memory.tokens import estimate_tokens
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -567,7 +572,8 @@ class Soak:
             rel = rng.choice(["web/bundle.min.js", "src/empty.py", "data/blob.bin", "src/emoji_漢字.py"])
         else:
             rel = self.pick_files(rng, 1)[0]
-        args = {"file_path": rel, "max_tokens": rng.choice([600, 600, 600, 200, 2000])}
+        args = {"file_path": rel, **rng.choice([{}, {}, {}, {"max_tokens": 600}, {"max_tokens": 200}])}
+        limit = args.get("max_tokens", 0)
         if rng.random() < 0.08 and rel.startswith(("src", "web")):
             args["save_summary"] = True
             self.checkpoint(srv, args, tool="compact_artifact", tag="file+save", expect_error=None)
@@ -592,11 +598,13 @@ class Soak:
                 self.bump("outlines_verified_from_cache")
             if data.get("complete"):
                 self.bump("sent_whole")
-            want = source if data.get("complete") else fit_outline(full, source, args["max_tokens"])
+            want = source if data.get("complete") else fit_outline(full, source, limit)
             if data["content"] != want:
                 self.fail("staleness", f"outline of {rel} is not the outline of the current file", num)
-        if estimate_tokens(data["content"]) > args["max_tokens"]:
-            self.fail("budgets", f"content of {rel} over max_tokens {args['max_tokens']}", num)
+        # Without max_tokens, only a code outline may grow past 600, up to its own maximum.
+        default = COMPACT_OUTLINE_MAX_TOKENS if data["kind"] == "code" else DEFAULT_COMPACT_MAX_TOKENS
+        if estimate_tokens(data["content"]) > (limit or default):
+            self.fail("budgets", f"content of {rel} over max_tokens {limit or default}", num)
         raw = estimate_tokens(source)
         if data["kind"] == "diff":
             found, followup = self.find_file(need, data["content"], source, raw, num)
@@ -604,7 +612,7 @@ class Soak:
             found, followup = self.find_need(need, data["content"], source, raw)
         row = {
             "n": num, "file": rel, "kind": detect_artifact_kind(source, rel), "raw": raw,
-            "out": estimate_tokens(text), "max_tokens": args["max_tokens"], "followup": followup,
+            "out": estimate_tokens(text), "max_tokens": limit, "followup": followup,
             "found": found,
         }
         with self.log_lock, (self.out / "tokens.jsonl").open("a", encoding="utf-8") as fh:
