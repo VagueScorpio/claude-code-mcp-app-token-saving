@@ -65,8 +65,8 @@ def pct(values: list[float], q: float) -> float:
 
 
 def token_table(math: list[dict]) -> list[str]:
-    out = ["| Kind | File size (tokens) | Calls | Raw | Output | Follow-up reads | Net saving | Symbol missing |",
-           "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    out = ["| Kind | File size (tokens) | Calls | Raw | Output | Follow-up reads | Net saving | Read a part | Read it all |",
+           "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     groups: dict[tuple[str, int], list[dict]] = defaultdict(list)
     for m in math:
         if m["file"] in NOT_SOURCE:  # huge and never worth reading raw, so it would flatter the totals
@@ -80,10 +80,12 @@ def token_table(math: list[dict]) -> list[str]:
     def line(kind: str, size: str, items: list[dict]) -> str:
         raw, used, follow = (sum(m[k] for m in items) for k in ("raw", "out", "followup"))
         net = raw - used - follow
-        missing = sum(1 for m in items if m["followup"])
+        # Older runs have no "found": any follow-up there was a full read.
+        part = sum(1 for m in items if m.get("found") == "listed")
+        missing = sum(1 for m in items if m.get("found", "missing" if m["followup"] else "") == "missing")
         share = f"{net / raw * 100:.0f}%" if raw else "n/a"
         return (f"| {kind} | {size} | {len(items)} | {raw:,} | {used:,} | {follow:,} | {net:,} ({share}) | "
-                f"{missing / len(items) * 100:.0f}% |")
+                f"{part / len(items) * 100:.0f}% | {missing / len(items) * 100:.0f}% |")
 
     for kind, bucket in sorted(groups):
         out.append(line(kind, BUCKETS[bucket][2], groups[(kind, bucket)]))
@@ -151,7 +153,7 @@ def report_run(folder: Path) -> list[str]:
     over, recalls = st.get("recall_json_over_budget", 0), st.get("recalls", 0)
     out += [
         "", "### Token math", "",
-        "Net saving = raw file − (tool result + a full read when the one thing the client needed was cut).", "",
+        "Net saving = raw file − (tool result + a follow-up read when the one thing the client needed was cut: only its lines when the outline lists where it is, else the whole file).", "",
         *token_table(math), "",
         f"- `tools/list`: {s['tools_bytes']:,} bytes, {s['tools_tokens']:,} tokens "
         f"({s['tools_tokens_without_output_schema']:,} without output schemas).",

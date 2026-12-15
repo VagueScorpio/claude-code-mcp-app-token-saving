@@ -195,6 +195,8 @@ Recursion depth cap 32. Languages without a grammar use a regex outline (`L<n>: 
 `# ... (N lines omitted)`); a file with no declarations at all is returned as-is, or, above 8000
 tokens, as its start behind a `[no declarations found; ...]` note. Language registry: `register_skeletonizer(lang, exts, fn)`.
 
+**Fitting to `max_tokens`** (`compaction/outline_fit.py`, applied after the cache, so the cache keeps the whole outline): When the outline is longer than `max_tokens`, docstrings, JSDoc and `...` stubs go first. If it is still too long, the start of the outline is kept (up to half the budget) and the rest of the budget lists what was cut: `# Cut to fit max_tokens=600: 280 more definitions; max_tokens=6375 shows all.` followed by `# Not shown (name:line): run_a_5_1:188, ...`. Read just those lines, or call again with the larger `max_tokens`.
+
 TypeScript/JavaScript (`compaction/ast_typescript.py`, one `tree-sitter-typescript` package): `.ts/.mts/.cts`
 use the TypeScript grammar; `.tsx` and `.js/.jsx/.mjs/.cjs` use the TSX grammar (parses JSX and plain JS).
 Keep imports/exports, function and method signatures as `header { ... }`, arrow functions assigned to
@@ -319,7 +321,7 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 154 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 160 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases

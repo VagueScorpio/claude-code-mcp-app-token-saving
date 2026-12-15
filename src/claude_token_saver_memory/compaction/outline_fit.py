@@ -1,0 +1,150 @@
+"""Fit a code outline into max_tokens without silently dropping definitions.
+
+Order of steps: the whole outline if it fits; else without docstrings and `...` stubs; else the
+start of that, followed by the definitions that were cut, each with its line in the source file.
+"""
+
+from __future__ import annotations
+
+import re
+
+from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
+
+_KEYWORD_DEF_RE = re.compile(
+    r"\b(?:def|class|function|interface|enum|type|struct|trait|fn|func)\s+([A-Za-z_$][\w$]*)"
+)
+_MEMBER_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|static|async|readonly|abstract|override|get|set|"
+    r"export|default|declare)\s+)*\*?\s*([A-Za-z_$][\w$]*)\s*[<(]"
+)
+_NOT_NAMES = frozenset(
+    {"if", "for", "while", "switch", "catch", "return", "with", "elif", "else", "super", "new"}
+)
+_LINE_NO_RE = re.compile(r"^L(\d+): ")
+_FILLER_RE = re.compile(r"^\s*(?:\.\.\.|# \.\.\. \(\d+ lines omitted\))\s*$")
+_PY_DOC_RE = re.compile(r"^\s*[rRbBuU]?(\"\"\"|''')")
+
+
+def _def_name(line: str) -> str | None:
+    """Name defined on an outline or source line, if any."""
+    text = _LINE_NO_RE.sub("", line)
+    found = _KEYWORD_DEF_RE.search(text)
+    if found:
+        return found.group(1)
+    member = _MEMBER_RE.match(text)
+    if member and member.group(1) not in _NOT_NAMES and text.rstrip().endswith(("{ ... }", ":")):
+        return member.group(1)
+    return None
+
+
+def _dense_lines(outline: str) -> list[str]:
+    """Outline lines without docstrings, JSDoc blocks and `...` stubs."""
+    kept: list[str] = []
+    closing: str | None = None
+    for line in outline.splitlines():
+        if closing is not None:
+            if closing in line:
+                closing = None
+            continue
+        if _FILLER_RE.match(line):
+            continue
+        stripped = _LINE_NO_RE.sub("", line).strip()
+        doc = _PY_DOC_RE.match(stripped)
+        if doc:
+            if stripped.count(doc.group(1)) < 2:
+                closing = doc.group(1)
+            continue
+        if stripped.startswith("/**"):
+            if "*/" not in stripped:
+                closing = "*/"
+            continue
+        kept.append(line)
+    return kept
+
+
+def _source_lines(source: str, names: list[str]) -> list[int | None]:
+    """Line number of each definition, matched in order against the source."""
+    defs = [
+        (name, number)
+        for number, line in enumerate(source.splitlines(), start=1)
+        if (name := _def_name(line))
+    ]
+    found: list[int | None] = []
+    cursor = 0
+    for name in names:
+        for idx in range(cursor, len(defs)):
+            if defs[idx][0] == name:
+                found.append(defs[idx][1])
+                cursor = idx + 1
+                break
+        else:
+            found.append(None)
+    return found
+
+
+def _footer(hidden: list[tuple[str, int | None]], limit: int, need: int, room: int) -> str | None:
+    header = (
+        f"# Cut to fit max_tokens={limit}: {len(hidden)} more definitions; "
+        f"max_tokens={need} shows all."
+    )
+    if estimate_tokens(header) > room:
+        return None
+    names: list[str] = []
+    best = header
+    for name, number in hidden:
+        names.append(f"{name}:{number}" if number else name)
+        rest = len(hidden) - len(names)
+        text = f"{header}\n# Not shown (name:line): {', '.join(names)}" + (
+            f", +{rest} more" if rest else ""
+        )
+        if estimate_tokens(text) > room:
+            break
+        best = text
+    return best
+
+
+def fit_outline(outline: str, source: str, max_tokens: int) -> str:
+    """Return the outline within max_tokens, saying what was cut and where it is."""
+    if estimate_tokens(outline) <= max_tokens:
+        return outline
+    lines = _dense_lines(outline)
+    dense = "\n".join(lines)
+    if estimate_tokens(dense) <= max_tokens:
+        return dense
+
+    def_rows = [(i, name) for i, line in enumerate(lines) if (name := _def_name(line))]
+    numbers = _source_lines(source, [name for _, name in def_rows])
+    defs = [(i, name, number) for (i, name), number in zip(def_rows, numbers, strict=True)]
+    need = estimate_tokens(outline)
+
+    def head(count: int) -> str:
+        return "\n".join(lines[:count])
+
+    # The start of the outline takes up to half the budget; the list of cut names gets the rest.
+    lo, hi = 0, len(lines)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if estimate_tokens(head(mid)) <= max_tokens // 2:
+            lo = mid
+        else:
+            hi = mid - 1
+    shown = lo
+
+    def build(count: int) -> str | None:
+        hidden = [(name, number) for i, name, number in defs if i >= count]
+        text = head(count)
+        room = max_tokens - estimate_tokens(text) - 1
+        while room > 0:
+            footer = _footer(hidden, max_tokens, need, room)
+            if footer is None:
+                return None
+            out = f"{text}\n{footer}" if text else footer
+            if estimate_tokens(out) <= max_tokens:
+                return out
+            room -= 2
+        return None
+
+    result = build(shown)
+    if result is None:
+        return truncate_to_tokens(dense, max_tokens)[0]
+    return result

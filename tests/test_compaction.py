@@ -448,3 +448,86 @@ def test_code_and_documents_that_mention_levels_are_not_logs(
     from claude_token_saver_memory.compaction.router import detect_artifact_kind
 
     assert detect_artifact_kind(content, file_path) == "code"
+
+
+_CUT_RE = r"# Cut to fit max_tokens=(\d+): (\d+) more definitions; max_tokens=(\d+) shows all\."
+
+
+def _big_python(classes: int, methods: int) -> str:
+    out = ['"""Billing module."""', "import os", ""]
+    for c in range(classes):
+        out += [f"class Billing{c}:", f'    """Handles billing step {c} for every account."""']
+        for m in range(methods):
+            out += [
+                f"    def charge_{c}_{m}(self, account: str, cents: int) -> bool:",
+                f'        """Charge {m} for step {c}."""',
+                "        total = cents * 2",
+                "        return total > 0",
+                "",
+            ]
+    return "\n".join(out) + "\n"
+
+
+def _defined(source: str) -> list[str]:
+    import re
+
+    return re.findall(r"^\s*(?:class|def|export function) (\w+)", source, re.M)
+
+
+def _check_cut_outline(source: str, file_path: str, limit: int) -> None:
+    import re
+
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    res = compact_artifact_content(content=source, file_path=file_path, max_tokens=limit)
+    out = res.compacted_content
+    assert estimate_tokens(out) <= limit
+    head, _, footer = out.partition("\n# Cut to fit")
+    cut = re.search(_CUT_RE, "# Cut to fit" + footer)
+    assert cut, out[-300:]
+    _, hidden, need = (int(g) for g in cut.groups())
+    names = _defined(source)
+    shown = [n for n in names if re.search(rf"\b{n}\(|\b{n}\b:|class {n}\b", head)]
+    assert len(shown) + hidden == len(names)
+    assert shown == names[: len(shown)]  # the outline keeps the start of the file
+    lines = source.splitlines()
+    listed = re.findall(r"(\w+):(\d+)", footer.split("\n", 1)[1])
+    assert listed and [n for n, _ in listed] == names[len(shown) : len(shown) + len(listed)]
+    for name, line in listed:  # each line number points at the definition
+        assert re.search(rf"(class|def|function) {name}\b", lines[int(line) - 1])
+    whole = compact_artifact_content(content=source, file_path=file_path, max_tokens=need)
+    assert "# Cut to fit" not in whole.compacted_content
+    assert all(n in whole.compacted_content for n in names)
+
+
+def test_large_python_outline_lists_what_it_cut() -> None:
+    _check_cut_outline(_big_python(120, 3), "billing.py", 600)
+
+
+def test_large_typescript_outline_lists_what_it_cut() -> None:
+    source = "\n".join(
+        f"export function settle_{i}(id: number, note: string): boolean {{\n  return id > {i};\n}}"
+        for i in range(400)
+    )
+    _check_cut_outline(source, "settle.ts", 600)
+
+
+def test_outline_drops_docstrings_and_stubs_before_cutting_anything() -> None:
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    source = _big_python(4, 3)
+    full = compact_artifact_content(content=source, file_path="billing.py", max_tokens=8000)
+    assert estimate_tokens(full.compacted_content) > 300  # too long as it is
+    res = compact_artifact_content(content=source, file_path="billing.py", max_tokens=300)
+    out = res.compacted_content
+    assert estimate_tokens(out) <= 300
+    assert "# Cut to fit" not in out and '"""' not in out
+    assert all(f"def {n}(" in out or f"class {n}" in out for n in _defined(source))
+
+
+@pytest.mark.parametrize("limit", [7, 50, 120])
+def test_cut_outline_stays_within_tiny_budgets(limit: int) -> None:
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    res = compact_artifact_content(content=_big_python(60, 3), file_path="b.py", max_tokens=limit)
+    assert estimate_tokens(res.compacted_content) <= limit

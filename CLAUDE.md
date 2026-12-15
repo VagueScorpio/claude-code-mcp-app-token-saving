@@ -10,7 +10,7 @@ and shrinks big inputs (Python files, test logs, git diffs) before they enter th
 Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
 (short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
 
-- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.9**
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.10**
 - Python >= 3.11, managed with `uv`, built with Hatchling
 - Targets: **Windows (primary)** and **Linux**. Every change must work on both.
 - Originally built with Gemini Antigravity; now maintained in Claude Code.
@@ -20,7 +20,7 @@ Think of it as a filing cabinet next to the desk: Claude keeps only index cards 
 ```bash
 uv sync --group dev                       # install deps + dev tools
 uv run ruff check src tests               # lint (must pass)
-uv run pytest                             # 154 tests, a few seconds, fully offline
+uv run pytest                             # 160 tests, a few seconds, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
@@ -45,7 +45,8 @@ src/claude_token_saver_memory/
   db/schema.py      SQLite schema + versioned migrations, FTS5 triggers, optional sqlite-vec, WAL, perms
   db/store.py       MemoryStore: checkpoint (dedup), recall (FTS5+vector RRF), expand, bootstrap, cache, metrics
   embeddings/       FastEmbedProvider (lazy ONNX, bge-small-en-v1.5, 384-dim) and NullEmbeddingProvider
-  compaction/       router.py (kind detection + cache), ast_python.py (+ language registry),
+  compaction/       router.py (kind detection + cache), outline_fit.py (fit to max_tokens),
+                    ast_python.py (+ language registry),
                     ast_typescript.py (TS/TSX/JS), log_folder.py, diff_compactor.py
   hooks/            session_start.py, pre_compact.py, installer.py (settings.json + ~/.claude/CLAUDE.md)
 tests/              pytest; conftest.py has DeterministicEmbedder (no model download needed)

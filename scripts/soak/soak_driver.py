@@ -30,9 +30,10 @@ from churn import ScratchRepo, noisy_log, remove_tree, truth_hash
 
 from claude_token_saver_memory import __version__
 from claude_token_saver_memory.compaction.ast_python import detect_code_language, skeletonize_code
+from claude_token_saver_memory.compaction.outline_fit import fit_outline
 from claude_token_saver_memory.compaction.router import detect_artifact_kind
 from claude_token_saver_memory.config import MAX_RECALL_BUDGET, MIN_RECALL_BUDGET
-from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
+from claude_token_saver_memory.tokens import estimate_tokens
 
 PROJECT = Path(__file__).resolve().parents[2]
 CANARY = "CANARY-outside-the-allowed-root"
@@ -552,18 +553,34 @@ class Soak:
             self.bump("outlines_verified")
             if data["cache_hit"]:
                 self.bump("outlines_verified_from_cache")
-            if data["content"] != truncate_to_tokens(full, args["max_tokens"])[0]:
+            if data["content"] != fit_outline(full, source, args["max_tokens"]):
                 self.fail("staleness", f"outline of {rel} is not the outline of the current file", num)
         if estimate_tokens(data["content"]) > args["max_tokens"]:
             self.fail("budgets", f"content of {rel} over max_tokens {args['max_tokens']}", num)
         raw = estimate_tokens(source)
-        found = need is None or need in data["content"]
+        found, followup = self.find_need(need, data["content"], source, raw)
         row = {
             "n": num, "file": rel, "kind": detect_artifact_kind(source, rel), "raw": raw,
-            "out": estimate_tokens(text), "max_tokens": args["max_tokens"], "followup": 0 if found else raw,
+            "out": estimate_tokens(text), "max_tokens": args["max_tokens"], "followup": followup,
+            "found": found,
         }
         with self.log_lock, (self.out / "tokens.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row) + "\n")
+
+    @staticmethod
+    def find_need(need: str | None, content: str, source: str, raw: int) -> tuple[str, int]:
+        """Where the needed item is, and what reading it costs: nothing, its lines, or the file."""
+        shown, _, cut = content.partition("\n# Cut to fit")
+        if need is None or need in shown:
+            return "outline", 0
+        listed = re.search(rf"\b{re.escape(need)}:(\d+)", cut)
+        if not listed:
+            return "missing", raw
+        lines = source.splitlines()
+        start = int(listed.group(1)) - 1
+        end = next((i for i in range(start + 1, len(lines))
+                    if re.match(r"\s*(?:def |class |export |function |async def )", lines[i])), len(lines))
+        return "listed", estimate_tokens("\n".join(lines[start:end]))
 
     def needed_symbol(self, rng: random.Random, rel: str, source: str) -> str | None:
         """What the client is really after: the error line, a changed file, or one function."""

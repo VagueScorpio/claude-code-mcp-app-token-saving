@@ -317,6 +317,7 @@ Exposed as the MCP tool `compact_artifact`.
 ### What It Does
 - **Source Code (`kind="code"`):** For Python (`.py`, `.pyi`, `.pyw`, or detected Python syntax), parses with `tree-sitter-python` (depth-capped at 32 nested classes), retaining imports, class/function signatures, decorators, assignments, and truncated docstrings while replacing bodies with `...`. Caches the full skeleton in SQLite `artifact_cache` keyed by `<language>:v2:<sha256>` (the `v2` changes whenever the outline format changes, so old outlines are not reused). Module- and class-level `if`/`try`/`with` blocks keep their header lines and the definitions inside them. TypeScript and JavaScript (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, ...) use `tree-sitter-typescript` in the same way, including `if`/`else` and `try`/`catch` blocks. Other languages use a structural declaration outline fallback (`skeletonize_generic`); a file with no declarations at all (for example a minified bundle) is returned as-is, or, above 8000 tokens, as its start behind a `[no declarations found; showing the start of the file]` note.
 - **Logs (`kind="log"`):** Strips ANSI escape codes and `\r` progress overwrites, folds passing test lines, collapses internal library stack frames (`site-packages`, `node_modules`, `_pytest/`, etc.), keeps Python error lines + caret indicators and JS/TS/Rust/Go/C# frames, and deduplicates repeated errors with `(xN)` counters.
+- **Large outlines:** When the outline is longer than `max_tokens`, docstrings, JSDoc and `...` stubs go first. If it is still too long, the start of the outline is kept (up to half the budget) and the rest of the budget lists what was cut: `# Cut to fit max_tokens=600: 280 more definitions; max_tokens=6375 shows all.` followed by `# Not shown (name:line): run_a_5_1:188, ...`. Read just those lines, or call again with the larger `max_tokens`.
 - **Git Diffs (`kind="diff"`):** Folds lockfiles (`uv.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `Cargo.lock`, `Gemfile.lock`, `composer.lock`, `go.sum`) and `.min.js`/`.min.css`/`.map` files to single-line summaries while preserving code hunks within `max_tokens`. Files are marked `[renamed from ...]`, `[copied from ...]`, `[new file]`, or `[deleted]`.
 
 ### Inputs & Requirements
@@ -325,7 +326,7 @@ Exposed as the MCP tool `compact_artifact`.
 | `content` | Either `content` or `file_path` | string \| null | `null` | Raw text to compact. |
 | `file_path` | Either `content` or `file_path` | string \| null | `null` | Relative or absolute path confined inside the allowed workspace root; max file size `5 MiB`. |
 | `kind` | No | string | `"auto"` | `"auto"`, `"code"`, `"log"`, or `"diff"`. |
-| `max_tokens` | No | integer | `600` | Maximum token budget for compacted output. |
+| `max_tokens` | No | integer | `600` | Maximum token budget for compacted output. A code outline that doesn't fit lists what it cut, with line numbers. |
 | `save_summary` | No | boolean | `false` | When `true`, also saves a `file_summary` checkpoint (linking `file_path` if inside repo). |
 | `cwd` | No | string \| null | `null` | Must be inside the allowed workspace root(s); `file_path` must be too. |
 
@@ -664,7 +665,7 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 # Documentation Audit
 
 ## Documentation Coverage
-This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.9`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
+This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.10`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
 - Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.6: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (126 tests) plus `ruff check src tests` (clean).

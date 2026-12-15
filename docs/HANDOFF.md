@@ -1,16 +1,16 @@
 # Handoff — Gemini Antigravity → Claude Code
 
 Takeover notes, first written 2026-12-10 after a full read of the v0.1.2 code, updated for v0.2.0
-through v0.2.9. Think of this as the note a mechanic leaves on the clipboard: what state the car
+through v0.2.10. Think of this as the note a mechanic leaves on the clipboard: what state the car
 is in, what was just fixed, and what still rattles.
 
-## Current state (v0.2.9)
+## Current state (v0.2.10)
 
 | Check | Result (Windows 11, 2026-12-14) |
 | --- | --- |
 | `uv sync --locked --group dev` | OK |
 | `uv run ruff check src tests` | All checks passed |
-| `uv run pytest` | 151 passed, 3 skipped (POSIX-only), offline |
+| `uv run pytest` | 157 passed, 3 skipped (POSIX-only), offline |
 | `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter Python + TypeScript, fastembed all true |
 
 - No Gemini/Antigravity-specific files are in the repo (no `GEMINI.md`, `.agent/`, `AGENTS.md`).
@@ -21,7 +21,7 @@ is in, what was just fixed, and what still rattles.
 - GitHub Actions passed on Windows and Ubuntu for Python 3.11, 3.12 and 3.13 (run for commit
   3c76019, which holds all v0.2.0 code; the release commit only changed version numbers and docs).
 
-## Done since the takeover (v0.2.0 – v0.2.9)
+## Done since the takeover (v0.2.0 – v0.2.10)
 
 | Former issue / step | What was done |
 | --- | --- |
@@ -37,6 +37,7 @@ is in, what was just fixed, and what still rattles.
 | Live check on Windows (v0.2.5) | Server hang and PreCompact stale errors fixed; saving in one session and loading in the next confirmed in real sessions. |
 | Lost updates, dropped error lines, PreCompact gaps (v0.2.6) | Newest wording wins on a near-duplicate; more error formats kept in logs; PreCompact keeps hand-written notes and reads newer task lists and shell edits. |
 | Small compaction gaps (v0.2.7) | Shrunk diffs say renamed/copied/new/deleted; plain logs are detected by content; meaning-only searches report `vector`. |
+| Large outlines (v0.2.10) | An outline over `max_tokens` drops docstrings and stubs first, then lists the cut definitions with their line numbers. |
 | Recall size (v0.2.9) | `memory_recall` counts its whole JSON result against `token_budget`; empty fields are left out; the smallest budget is 100. |
 | Broken Unicode (v0.2.8) | A call holding half an emoji is answered instead of hanging; PreCompact saves such text too. Recall stays within very small budgets when many files changed. Both found with the new soak test in `scripts/soak/`. |
 | No schema migrations (v0.2.1) | `PRAGMA user_version` + numbered steps in `db/schema.py` `MIGRATIONS`; newer DBs refused. |
@@ -58,12 +59,13 @@ is in, what was just fixed, and what still rattles.
    covers this.
 7. **Log detection is a guess.** Without a `.log`/`.out` name, a log is recognized by severity words,
    timestamps or test output. A log with none of these is treated as code unless `kind="log"` is passed.
-8. **Outlines of very large code files often miss the symbol you need.** At the default 600 tokens,
-   files over 8,000 tokens lacked the wanted symbol in about 73% of soak calls.
+8. **Large outlines still need a second step.** When the outline is cut, the client gets the names and
+   lines of what was cut, not their signatures. It reads those lines or calls again with a larger
+   `max_tokens`.
 
 ## Suggested next steps (ask the owner before starting any)
 
-Decide whether to fix item 8, found by the soak test on 2026-12-14.
+None at the moment.
 
 New language outlines are on hold by the owner's choice (2026-12-13). Don't suggest them.
 

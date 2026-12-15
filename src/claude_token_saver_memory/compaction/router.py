@@ -13,10 +13,11 @@ from claude_token_saver_memory.compaction.ast_python import (
 )
 from claude_token_saver_memory.compaction.diff_compactor import compact_git_diff
 from claude_token_saver_memory.compaction.log_folder import fold_log_output
+from claude_token_saver_memory.compaction.outline_fit import fit_outline
 from claude_token_saver_memory.config import DEFAULT_COMPACT_MAX_TOKENS
 from claude_token_saver_memory.db.store import MemoryStore
 from claude_token_saver_memory.files import compute_bytes_sha256
-from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
+from claude_token_saver_memory.tokens import estimate_tokens
 
 # Bump when skeleton output changes, so outlines cached by an older version are rebuilt.
 # Cache key: "<language>:v<SKELETON_FORMAT>:<LF-normalized sha256>".
@@ -120,13 +121,13 @@ def compact_artifact_content(
             store.get_cached_artifact(f"{language}:v{SKELETON_FORMAT}:{content_hash}") if store else None
         )
         if cached is not None and cached.language == language:
-            compacted, _ = truncate_to_tokens(cached.compacted_content, max_tokens)
+            compacted = fit_outline(cached.compacted_content, content, max_tokens)
             lang = cached.language
             cache_hit = True
             metric_event = "compact_artifact_cache_hit"
         else:
             full_skeleton, lang = skeletonize_code(content, file_path=file_path, language=language)
-            compacted, _ = truncate_to_tokens(full_skeleton, max_tokens)
+            compacted = fit_outline(full_skeleton, content, max_tokens)
             if store is not None:
                 store.put_cached_artifact(
                     file_hash=f"{lang}:v{SKELETON_FORMAT}:{content_hash}",
