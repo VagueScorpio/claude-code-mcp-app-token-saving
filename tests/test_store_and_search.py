@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -507,3 +508,45 @@ def test_search_mode_tells_meaning_only_matches_from_the_recent_fallback(
 
     assert store.recall(**scope, query="automobile").search_mode == "vector"
     assert store.recall(**scope, query="unrelated").search_mode == "recent"
+
+
+def test_recall_stays_in_a_tiny_budget_when_many_files_changed(
+    tmp_path: Path, sample_repo: Path, embedder
+) -> None:
+    store = MemoryStore(tmp_path / "proj.db", embedder=embedder)
+    names = [f"src/services/module_number_{i}.py" for i in range(9)]
+    (sample_repo / "src/services").mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (sample_repo / name).write_text("x = 1\n", encoding="utf-8")
+    store.checkpoint(
+        project_hash="proj1",
+        branch="main",
+        project_root=sample_repo,
+        category="decision",
+        summary="Payment retries use exponential backoff because the gateway throttles bursts of calls",
+        file_refs=names,
+    )
+    for name in names:
+        (sample_repo / name).write_text("x = 2\n", encoding="utf-8")
+
+    def recall(budget: int):
+        return store.recall(
+            project_hash="proj1",
+            branch="main",
+            project_root=sample_repo,
+            query="payment retries backoff",
+            token_budget=budget,
+        )
+
+    for budget in (50, 60, 80, 120):
+        res = recall(budget)
+        item = res.items[0]
+        assert res.tokens_used <= budget
+        assert item.summary.startswith("Payment retries")
+        shown = [f for f in item.staleness_flags if f.startswith("[STALE: ")]
+        # The files that don't fit are counted, so a shortened list never looks complete.
+        hidden = int(re.search(r"\d+", item.staleness_flags[-1])[0])
+        assert len(shown) + hidden == 9
+        assert "STALE/MISSING" in item.staleness_flags[-1]
+    full = recall(500)
+    assert full.items[0].staleness_flags == [f"[STALE: {name} modified]" for name in names]

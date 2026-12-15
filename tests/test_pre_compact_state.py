@@ -171,3 +171,12 @@ def test_files_changed_through_the_shell_are_found(
     talk = _write(tmp_path / "t2.jsonl", _use("Read", {"file_path": "a"}), ts=started)
     res, _ = _run(temp_config, sample_repo, talk)
     assert res["status"] == "skipped"
+
+
+def test_broken_unicode_in_the_transcript_does_not_lose_the_save(
+    temp_config, sample_repo: Path, tmp_path: Path
+) -> None:
+    todo = {"todos": [{"content": "Finish the \ud83d banner", "status": "in_progress"}]}
+    transcript = _write(tmp_path / "t.jsonl", _use("TodoWrite", todo))
+    _, boot = _run(temp_config, sample_repo, transcript)
+    assert "Finish the \ufffd banner" in boot

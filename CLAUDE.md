@@ -10,7 +10,7 @@ and shrinks big inputs (Python files, test logs, git diffs) before they enter th
 Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
 (short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
 
-- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.7**
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.8**
 - Python >= 3.11, managed with `uv`, built with Hatchling
 - Targets: **Windows (primary)** and **Linux**. Every change must work on both.
 - Originally built with Gemini Antigravity; now maintained in Claude Code.
@@ -20,7 +20,7 @@ Think of it as a filing cabinet next to the desk: Claude keeps only index cards 
 ```bash
 uv sync --group dev                       # install deps + dev tools
 uv run ruff check src tests               # lint (must pass)
-uv run pytest                             # 149 tests, a few seconds, fully offline
+uv run pytest                             # 153 tests, a few seconds, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
@@ -49,6 +49,8 @@ src/claude_token_saver_memory/
                     ast_typescript.py (TS/TSX/JS), log_folder.py, diff_compactor.py
   hooks/            session_start.py, pre_compact.py, installer.py (settings.json + ~/.claude/CLAUDE.md)
 tests/              pytest; conftest.py has DeterministicEmbedder (no model download needed)
+scripts/soak/       soak_driver.py, churn.py, report.py: hours-long test of the real server (stdlib only;
+                    output in soak-reports/, git-ignored)
 docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, HANDOFF.md,
                     releases/v<version>.md (optional hand-written release notes)
 .github/            workflows/ci.yml, workflows/release.yml, scripts/release_info.py
@@ -64,7 +66,8 @@ docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, H
 3. **Hooks never block Claude Code.** `hook session-start` and `hook pre-compact` always exit 0 and
    write warnings to stderr. SessionStart prints JSON to stdout only when there is content.
    Hooks use `NullEmbeddingProvider`, and the hook path must not import `mcp`, `numpy`, `fastembed`
-   or tree-sitter (`cli.py` imports those lazily; `test_hooks.py` checks it). A run takes ~70-110 ms.
+   or tree-sitter (`cli.py` imports those lazily; `test_hooks.py` checks it). A run takes
+   ~0.4 s on the owner's Windows PC (measured 2026-12-14).
 4. **Cross-platform**: hash files with `files.compute_file_sha256` (CRLF/LF give the same hash);
    store paths as POSIX relative paths via `normalize_rel_path`; open text with `encoding="utf-8"`;
    call `configure_utf8_stdio()` at every entry point; build hook commands with `resolve_cli_command`

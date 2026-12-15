@@ -17,6 +17,7 @@ from claude_token_saver_memory.config import (
     PRE_COMPACT_TODO_RESERVE_TOKENS,
     Config,
     read_hook_stdin_json,
+    replace_lone_surrogates,
 )
 from claude_token_saver_memory.db.store import RAW_CONTEXT_SEPARATOR, MemoryStore
 from claude_token_saver_memory.embeddings.provider import NullEmbeddingProvider
@@ -154,7 +155,7 @@ def _read_tail_lines(
     data = b"".join(reversed(chunks))
     if pos > 0 and b"\n" in data:
         data = data.split(b"\n", 1)[1]
-    lines = data.decode("utf-8", errors="replace").splitlines()
+    lines = replace_lone_surrogates(data).decode("utf-8", errors="replace").splitlines()
     return lines[-max_lines:] if len(lines) > max_lines else lines
 
 

@@ -35,6 +35,7 @@ from claude_token_saver_memory.files import (
     FileRefStatus,
     build_file_refs,
     check_file_refs_staleness,
+    fit_staleness_flags,
     format_staleness_flags,
 )
 from claude_token_saver_memory.tokens import estimate_tokens, keep_last_tokens, truncate_to_tokens
@@ -593,8 +594,14 @@ class MemoryStore:
                     truncated_by_budget = True
                     continue
                 if not items and entry_tokens > budget:
-                    # Always fit at least the single top result within budget.
-                    summary_budget = max(8, budget - flag_tokens - 12)
+                    # Always fit at least the single top result within budget: flags get what the
+                    # summary leaves over, but at least half.
+                    room = budget - 12
+                    flags = fit_staleness_flags(
+                        flags, max(room // 2, room - int(row["token_cost"]))
+                    )
+                    flag_tokens = estimate_tokens(" ".join(flags))
+                    summary_budget = room - flag_tokens
                     summary_text, _ = truncate_to_tokens(str(row["summary"]), summary_budget)
                     entry_tokens = estimate_tokens(summary_text) + flag_tokens + 12
                 else:

@@ -69,7 +69,8 @@ Key ideas:
 - **Progressive disclosure**: recall returns summaries; expand returns details for one ID only.
 - **Token budgets everywhere**: every output is packed to a fixed token cap.
 - **Staleness detection**: each memory stores SHA-256 hashes of the files it is about; when a file
-  changes, the memory is flagged `[STALE: path modified]` or `[MISSING: path]`.
+  changes, the memory is flagged `[STALE: path modified]` or `[MISSING: path]`. When a small recall
+  budget can't hold every flag, the rest are counted: `[+6 more STALE/MISSING]`.
 - **Per-repo, per-branch partitioning** so memories never leak across projects.
 - **Fully offline** after a one-time ~33 MB embedding model download, and it still works without it.
 
@@ -226,7 +227,7 @@ Every compaction records a `token_metrics` event.
 Installed into `~/.claude/settings.json` by `claude-token-saver-memory install`. Both hooks read
 hook JSON from stdin (2 MiB cap, non-TTY only), use `NullEmbeddingProvider` (no ONNX load), and
 **always exit 0** — errors go to stderr only, including a missing or closed stdin. The hook path imports
-no MCP server, numpy, fastembed, or tree-sitter, so a run takes roughly 70-110 ms.
+no MCP server, numpy, fastembed, or tree-sitter, so a run stays short (about 0.4 s measured on Windows).
 
 - **SessionStart** → `hook session-start`. If the project DB exists and has content, print
   `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<session-bootstrap branch=\"...\">...</session-bootstrap>"}}`.
@@ -318,7 +319,7 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 149 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 153 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases

@@ -20,7 +20,7 @@ from claude_token_saver_memory.config import (
     DEFAULT_RECALL_BUDGET,
     Config,
     configure_utf8_stdio,
-    detach_stdin_for_serve,
+    prepare_stdin_for_serve,
 )
 from claude_token_saver_memory.db.schema import SchemaVersionError
 from claude_token_saver_memory.db.store import MemoryStore
@@ -331,5 +331,5 @@ def run_stdio_server(config: Config | None = None) -> None:
     if cfg.allowed_roots is None:
         cfg = replace(cfg, allowed_roots=(detect_project_context(None).root.resolve(),))
     mcp, _ = create_server(config=cfg)
-    detach_stdin_for_serve()
+    prepare_stdin_for_serve()
     mcp.run(transport="stdio")

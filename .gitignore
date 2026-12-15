@@ -18,3 +18,4 @@ build/
 *.db-shm
 /audit/
 /redteam/
+/soak-reports/

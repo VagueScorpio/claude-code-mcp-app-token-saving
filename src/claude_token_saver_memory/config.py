@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, TextIO
 
 DEFAULT_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 EMBEDDING_DIM = 384
@@ -102,6 +104,60 @@ def configure_utf8_stdio() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except (OSError, ValueError):
                 pass
+
+
+_SURROGATE_ESCAPE_RE = re.compile(rb"\\u[dD][89a-fA-F]")
+# One JSON escape at a time, so an escaped backslash before "ud83d" is never taken for an escape.
+_JSON_ESCAPE_RE = re.compile(
+    rb"\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"  # a whole pair: keep
+    rb"|(\\u[dD][89a-fA-F][0-9a-fA-F]{2})"  # half a pair: replace
+    rb"|\\.",
+    re.DOTALL,
+)
+
+
+def replace_lone_surrogates(data: bytes) -> bytes:
+    """Replace half-emoji escapes (a lone `\\ud83d`) in JSON text with U+FFFD.
+
+    Text cut in the middle of an emoji produces them. They are not valid Unicode: the MCP SDK drops
+    the whole request without answering it, and SQLite refuses to store them.
+    """
+    if not _SURROGATE_ESCAPE_RE.search(data):
+        return data
+    return _JSON_ESCAPE_RE.sub(lambda m: rb"\ufffd" if m[1] else m[0], data)
+
+
+class _JsonLines(io.RawIOBase):
+    """Reads a binary stream line by line and cleans each line."""
+
+    def __init__(self, source: BinaryIO) -> None:
+        self._source = source
+        self._rest = memoryview(b"")  # slices without copying, so huge lines stay fast
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        if not self._rest:
+            self._rest = memoryview(replace_lone_surrogates(self._source.readline()))
+        chunk = self._rest[: len(buffer)]
+        self._rest = self._rest[len(chunk) :]
+        buffer[: len(chunk)] = chunk
+        return len(chunk)
+
+
+def open_json_lines(source: BinaryIO) -> TextIO:
+    """Text stream over `source` (one JSON message per line) without lone surrogate escapes."""
+    return io.TextIOWrapper(io.BufferedReader(_JsonLines(source)), encoding="utf-8", errors="replace")
+
+
+def prepare_stdin_for_serve() -> None:
+    """Clean incoming messages, and on Windows move the pipe off the standard input handle."""
+    if sys.stdin is None:
+        return
+    detach_stdin_for_serve()
+    # detach(), not .buffer: the old wrapper closes its buffer when it is garbage-collected.
+    sys.stdin = open_json_lines(sys.stdin.detach())
 
 
 def detach_stdin_for_serve() -> None:
