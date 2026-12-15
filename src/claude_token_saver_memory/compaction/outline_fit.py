@@ -66,7 +66,7 @@ def _source_lines(source: str, names: list[str]) -> list[int | None]:
     """Line number of each definition, matched in order against the source."""
     defs = [
         (name, number)
-        for number, line in enumerate(source.splitlines(), start=1)
+        for number, line in enumerate(source.split("\n"), start=1)  # as editors count, unlike splitlines()
         if (name := _def_name(line))
     ]
     found: list[int | None] = []

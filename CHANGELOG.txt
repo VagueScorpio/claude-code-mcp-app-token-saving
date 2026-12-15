@@ -6,25 +6,54 @@ Entries before v0.2.0 were reconstructed from git history on 2026-12-10.
 
 TABLE OF CONTENTS
 -----------------
-1. v0.2.10 — Large outlines say what they cut (2026-12-14)
-2. v0.2.9 — memory_recall counts its whole result (2026-12-14)
-3. v0.2.8 — Broken Unicode no longer hangs a call; recall budget; soak test (2026-12-14)
-4. v0.2.7 — Renames in diffs, plain log detection, search_mode (2026-12-14)
-5. v0.2.6 — Lost memory updates, dropped log errors, PreCompact gaps (2026-12-13)
-6. v0.2.5 — Windows server hang; PreCompact saved stale errors (2026-12-13)
-7. v0.2.4 — Deferred audit items; Windows hooks fixed (2026-12-13)
-8. v0.2.3 — Independent audit fixes (2026-12-10)
-9. v0.2.2 — prune --all; automatic releases (2026-12-10)
-10. v0.2.1 — Schema versioning and migrations (2026-12-10)
-11. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
-12. v0.2.0 — Claude Code takeover files (2026-12-10)
-13. v0.1.2 — Security hardening and documentation (2026-12-06)
-14. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
-15. v0.1.0 — Release hardening (2026-12-03)
-16. v0.1.0 — Initial implementation (2026-12-03)
+1. v0.2.11 — Large diffs name every file (2026-12-14)
+2. v0.2.10 — Large outlines say what they cut (2026-12-14)
+3. v0.2.9 — memory_recall counts its whole result (2026-12-14)
+4. v0.2.8 — Broken Unicode no longer hangs a call; recall budget; soak test (2026-12-14)
+5. v0.2.7 — Renames in diffs, plain log detection, search_mode (2026-12-14)
+6. v0.2.6 — Lost memory updates, dropped log errors, PreCompact gaps (2026-12-13)
+7. v0.2.5 — Windows server hang; PreCompact saved stale errors (2026-12-13)
+8. v0.2.4 — Deferred audit items; Windows hooks fixed (2026-12-13)
+9. v0.2.3 — Independent audit fixes (2026-12-10)
+10. v0.2.2 — prune --all; automatic releases (2026-12-10)
+11. v0.2.1 — Schema versioning and migrations (2026-12-10)
+12. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
+13. v0.2.0 — Claude Code takeover files (2026-12-10)
+14. v0.1.2 — Security hardening and documentation (2026-12-06)
+15. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
+16. v0.1.0 — Release hardening (2026-12-03)
+17. v0.1.0 — Initial implementation (2026-12-03)
 
 
-1. v0.2.10 — LARGE OUTLINES SAY WHAT THEY CUT (2026-12-14)
+1. v0.2.11 — LARGE DIFFS NAME EVERY FILE (2026-12-14)
+------------------------------------------------------------------------
+What:
+  A git diff longer than max_tokens no longer loses files without a word. MCP tool schemas
+  unchanged. 3 new tests (160 -> 163).
+  - Every changed file is named with its +/- counts. Small changes are shown whole; the first file
+    that does not fit gets the rest of the budget.
+  - A shortened file says where its changes are in the diff: "[cut: lines 412-930]". The first line
+    says how many files were shortened and which max_tokens shows them all.
+  - If not even the names fit, source files come before lockfiles, then "[+N more files]".
+  - Line numbers in cut outlines (v0.2.10) were too high after a form feed or U+2028. Fixed.
+Why:
+  - Files were kept in order and the first one was always kept, however big. The final cut then
+    removed everything after it, with the note about missing files. In the soak test about 80% of
+    the files a client wanted were missing.
+How:
+  - diff_compactor._fit_files builds the result from names first, then changes, smallest first.
+  - Lines are split at newlines only; splitlines() also splits at form feeds and U+2028.
+  - The soak test checks every line range and counts a shortened file as a read of its section.
+  - A 30-minute soak (3,233 calls) passed every check. Net saving on large diffs: 94% (was 20%).
+    An earlier soak had two failures: one PreCompact run of 2.40 s (limit 2 s; not seen again,
+    cause unknown) and the false alarm below.
+  - scripts/soak: the script took another program's processes for its own when Windows reused a
+    process number, and could have killed them. A child must now be younger than its parent.
+  - Version 0.2.10 -> 0.2.11; release notes in docs/releases/v0.2.11.md. No database migration.
+
+
+
+2. v0.2.10 — LARGE OUTLINES SAY WHAT THEY CUT (2026-12-14)
 ------------------------------------------------------------------------
 What:
   compact_artifact no longer drops the end of a large code outline without a word. Found by the
@@ -49,7 +78,7 @@ How:
 
 
 
-2. v0.2.9 — MEMORY_RECALL COUNTS ITS WHOLE RESULT (2026-12-14)
+3. v0.2.9 — MEMORY_RECALL COUNTS ITS WHOLE RESULT (2026-12-14)
 ------------------------------------------------------------------------
 What:
   memory_recall keeps its whole result, JSON included, within token_budget. Found by the soak test.
@@ -75,7 +104,7 @@ How:
 
 
 
-3. v0.2.8 — BROKEN UNICODE NO LONGER HANGS A CALL; RECALL BUDGET; SOAK TEST (2026-12-14)
+4. v0.2.8 — BROKEN UNICODE NO LONGER HANGS A CALL; RECALL BUDGET; SOAK TEST (2026-12-14)
 ------------------------------------------------------------------------
 What:
   Two bugs found by a soak test. MCP tool schemas unchanged.
@@ -105,7 +134,7 @@ How:
 
 
 
-4. v0.2.7 — RENAMES IN DIFFS, PLAIN LOG DETECTION, SEARCH_MODE (2026-12-14)
+5. v0.2.7 — RENAMES IN DIFFS, PLAIN LOG DETECTION, SEARCH_MODE (2026-12-14)
 ------------------------------------------------------------------------
 What:
   The three minor issues left over from v0.2.6. MCP tool schemas unchanged.
@@ -127,7 +156,7 @@ How:
 
 
 
-5. v0.2.6 — LOST MEMORY UPDATES, DROPPED LOG ERRORS, PRECOMPACT GAPS (2026-12-13)
+6. v0.2.6 — LOST MEMORY UPDATES, DROPPED LOG ERRORS, PRECOMPACT GAPS (2026-12-13)
 ------------------------------------------------------------------------------
 What:
   Four bugs found by a manual check; each was reproduced first. MCP tool schemas unchanged.
@@ -156,7 +185,7 @@ How:
 
 
 
-6. v0.2.5 — WINDOWS SERVER HANG; PRECOMPACT SAVED STALE ERRORS (2026-12-13)
+7. v0.2.5 — WINDOWS SERVER HANG; PRECOMPACT SAVED STALE ERRORS (2026-12-13)
 ------------------------------------------------------------------------
 What:
   Found by the first live check in real Claude Code sessions. MCP tool schemas unchanged.
@@ -188,7 +217,7 @@ How:
 
 
 
-7. v0.2.4 — DEFERRED AUDIT ITEMS; WINDOWS HOOKS FIXED (2026-12-13)
+8. v0.2.4 — DEFERRED AUDIT ITEMS; WINDOWS HOOKS FIXED (2026-12-13)
 -----------------------------------------------------------------
 What:
   Closes every item v0.2.3 left open. MCP tool schemas unchanged. 13 new tests (86 -> 99).
@@ -220,7 +249,7 @@ How:
   - Version 0.2.3 -> 0.2.4; release notes in docs/releases/v0.2.4.md.
 
 
-8. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
+9. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
 -----------------------------------------------
 What:
   An outside, line-by-line audit of v0.2.2 found 28 issues (report: docs/audit/AUDIT_REPORT_v1.0.md,
@@ -284,7 +313,7 @@ How:
     notes in docs/releases/v0.2.3.md.
 
 
-9. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
+10. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
 ------------------------------------------------------
 What:
   - `claude-token-saver-memory prune --all [--days N] [--dry-run]` cleans every project database
@@ -314,7 +343,7 @@ How:
     data is never changed by that.
 
 
-10. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
+11. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
 --------------------------------------------------------
 What:
   - db/schema.py: every memory database now records its layout version in SQLite's built-in
@@ -340,7 +369,7 @@ How:
     Hooks still exit 0 (the error goes to stderr).
 
 
-11. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
+12. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
 -------------------------------------------
 Release: version 0.1.2 -> 0.2.0 (minor bump: new features, no breaking changes to tool schemas).
 Each part below was its own commit on main. Tests: 46 -> 57.
@@ -412,7 +441,7 @@ How:
     a transaction). Folding metrics keeps `estimated_tokens_saved` in `status` unchanged.
 
 
-12. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
+13. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 ---------------------------------------------------
 What:
   - Added CLAUDE.md (project memory for Claude Code).
@@ -434,7 +463,7 @@ How:
   - No code changes. Shipped as part of v0.2.0.
 
 
-13. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
+14. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
 ------------------------------------------------------------
 What:
   - Path confinement tightened (files.py, server.py): reject other drives, UNC paths, NUL bytes;
@@ -456,7 +485,7 @@ How:
   - Commits 0c5d177 (security), ec9c22d (manual), 9665569 (tutorial).
 
 
-14. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
+15. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
 ------------------------------------------------------------
 What:
   - Behavior-preserving cleanup in 20 commits tagged optimize(F-NNN): shared helpers for CLI
@@ -469,7 +498,7 @@ How:
   - Commits a040d6b .. 599021d, then 960464a bumped the version to 0.1.1.
 
 
-15. v0.1.0 — RELEASE HARDENING (2026-12-03)
+16. v0.1.0 — RELEASE HARDENING (2026-12-03)
 -------------------------------------------------
 What:
   - Hardened security, cross-platform hooks, hybrid recall, and compaction.
@@ -479,7 +508,7 @@ How:
   - Commit b0fdc88.
 
 
-16. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
+17. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
 -----------------------------------------------
 What:
   - Repository created; full MCP server implemented: four tools, SQLite FTS5 + sqlite-vec store,

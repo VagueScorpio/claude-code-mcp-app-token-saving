@@ -107,7 +107,7 @@ claude-token-saver-memory doctor --warmup
 **What you should see (JSON output):**
 ```json
 {
-  "version": "0.2.10",
+  "version": "0.2.11",
   "sqlite_fts5": true,
   "sqlite_vec": true,
   "tree_sitter_python": true,

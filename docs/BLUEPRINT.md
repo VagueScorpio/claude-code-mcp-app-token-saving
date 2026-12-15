@@ -219,8 +219,10 @@ kept. Over budget: keep the head of the log plus its last summary lines, with a
 **Diffs** — split by file; fold lockfiles and generated files (package-lock, yarn.lock, uv.lock,
 Cargo.lock, go.sum, *.min.js, *.map, ...) to `[folded ...: +A/-D lines]`; mark binary files; keep
 `@@` hunk headers and +/- lines (a changed line that starts with `++`/`--` is content, not a header)
-with a `### path (+A/-D)` header. If over budget, fit files in order
-and list the rest as omitted.
+with a `### path (+A/-D)` header. If over budget, name every file
+first, then add whole changes from the smallest file up, then the start of the first file that does
+not fit. A shortened file gets `[cut: lines A-B]`, its lines in the input. If the names alone do not
+fit, source files come before folded ones and the list ends with `[+N more files]`.
 
 Every compaction records a `token_metrics` event.
 
@@ -321,7 +323,7 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 160 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 163 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases

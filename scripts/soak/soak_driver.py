@@ -86,13 +86,50 @@ def process_table() -> dict[int, tuple[int, str]]:
     return table
 
 
+def start_time(pid: int) -> int | None:
+    """When a process started, in system ticks; None if it is gone or may not be read."""
+    if os.name != "nt":
+        try:
+            return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+        except (OSError, IndexError, ValueError):
+            return None
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.c_void_p] * 4
+    handle = k32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        times = [ctypes.c_ulonglong() for _ in range(4)]  # created, exited, kernel, user
+        ok = k32.GetProcessTimes(handle, *(ctypes.byref(x) for x in times))
+        return times[0].value if ok else None
+    finally:
+        k32.CloseHandle(handle)
+
+
 def descendants(pid: int) -> dict[int, str]:
+    """Processes started by `pid`, directly or not.
+
+    Windows keeps the parent's number after the parent is gone and reuses numbers. So a process older
+    than its "parent" belongs to another program, and must never be watched or killed here.
+    """
     table = process_table()
     found: dict[int, str] = {}
-    frontier = {pid}
+    frontier = {pid: start_time(pid)}
     while frontier:
-        frontier = {p for p, (parent, _) in table.items() if parent in frontier and p not in found}
-        found.update({p: table[p][1] for p in frontier})
+        children: dict[int, int | None] = {}
+        for p, (parent, name) in table.items():
+            born = frontier.get(parent)
+            if born is None or p in found or p == pid:
+                continue
+            started = start_time(p)
+            if started is not None and started >= born:
+                children[p] = started
+                found[p] = name
+        frontier = children
     return found
 
 
@@ -558,7 +595,10 @@ class Soak:
         if estimate_tokens(data["content"]) > args["max_tokens"]:
             self.fail("budgets", f"content of {rel} over max_tokens {args['max_tokens']}", num)
         raw = estimate_tokens(source)
-        found, followup = self.find_need(need, data["content"], source, raw)
+        if data["kind"] == "diff":
+            found, followup = self.find_file(need, data["content"], source, raw, num)
+        else:
+            found, followup = self.find_need(need, data["content"], source, raw)
         row = {
             "n": num, "file": rel, "kind": detect_artifact_kind(source, rel), "raw": raw,
             "out": estimate_tokens(text), "max_tokens": args["max_tokens"], "followup": followup,
@@ -566,6 +606,21 @@ class Soak:
         }
         with self.log_lock, (self.out / "tokens.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row) + "\n")
+
+    def find_file(self, need: str | None, content: str, source: str, raw: int, num: int) -> tuple[str, int]:
+        """Like find_need, for one file of a diff. Also checks every line range in the result."""
+        lines = source.split("\n")
+        parts = {}
+        for path, first, last in re.findall(
+                r"^### (.+?) \(\+\d+/-\d+\).* \[cut: lines (\d+)-(\d+)\]$", content, re.M):
+            parts[path] = lines[int(first) - 1 : int(last)]
+            after = lines[int(last)] if int(last) < len(lines) else ""
+            self.bump("diff_ranges_verified")
+            if not parts[path][0].endswith(f" b/{path}") or (after and not after.startswith("diff --git ")):
+                self.fail("errors", f"wrong line range {first}-{last} for {path}", num)
+        if need in parts:
+            return "listed", estimate_tokens("\n".join(parts[need]))
+        return ("outline", 0) if need is None or need in content else ("missing", raw)
 
     @staticmethod
     def find_need(need: str | None, content: str, source: str, raw: int) -> tuple[str, int]:
@@ -576,7 +631,7 @@ class Soak:
         listed = re.search(rf"\b{re.escape(need)}:(\d+)", cut)
         if not listed:
             return "missing", raw
-        lines = source.splitlines()
+        lines = source.split("\n")
         start = int(listed.group(1)) - 1
         end = next((i for i in range(start + 1, len(lines))
                     if re.match(r"\s*(?:def |class |export |function |async def )", lines[i])), len(lines))

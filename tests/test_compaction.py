@@ -531,3 +531,66 @@ def test_cut_outline_stays_within_tiny_budgets(limit: int) -> None:
 
     res = compact_artifact_content(content=_big_python(60, 3), file_path="b.py", max_tokens=limit)
     assert estimate_tokens(res.compacted_content) <= limit
+
+
+def _diff(files: dict[str, int]) -> str:
+    out = []
+    for name, added in files.items():
+        out += [f"diff --git a/{name} b/{name}", "index 111..222 100644", f"--- a/{name}", f"+++ b/{name}"]
+        out += [f"@@ -1,1 +1,{added} @@", "-old = 0"]
+        out += [f"+{Path(name).stem}_{i} = compute({i}, 'value')" for i in range(added)]
+    return "\n".join(out) + "\n"
+
+
+def test_large_diff_names_every_file_and_where_its_changes_are() -> None:
+    import re
+
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    files = {"src/huge.py": 900, "src/tiny.py": 2, "web/big.ts": 400, "src/small.py": 3, "uv.lock": 50}
+    diff = _diff(files)
+    out = compact_artifact_content(content=diff, kind="diff", max_tokens=600).compacted_content
+    assert estimate_tokens(out) <= 600
+    assert all(name in out for name in files)
+    for small in ("tiny_0", "tiny_1", "small_2"):  # files that fit are shown whole
+        assert f"+{small} = " in out
+    assert "+huge_0 = " in out  # the first file that does not fit gets the rest of the budget
+    cut = re.search(r"# Cut to fit max_tokens=600: 2 of 5 files shortened; max_tokens=(\d+) shows all\.", out)
+    assert cut, out[:200]
+
+    lines = diff.split("\n")
+    spans = re.findall(r"^### (\S+) \(\+\d+/-1\) \[cut: lines (\d+)-(\d+)\]$", out, re.M)
+    assert [name for name, _, _ in spans] == ["src/huge.py", "web/big.ts"]
+    for name, first, last in spans:
+        part = lines[int(first) - 1 : int(last)]
+        assert part[0] == f"diff --git a/{name} b/{name}"
+        assert part[-1].startswith(f"+{Path(name).stem}_{files[name] - 1} = ")
+
+    whole = compact_artifact_content(content=diff, kind="diff", max_tokens=int(cut[1])).compacted_content
+    assert "Cut to fit" not in whole and "+big_399 = " in whole
+
+
+def test_diff_with_too_many_files_to_name_says_how_many_are_left() -> None:
+    import re
+
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    files = {"uv.lock": 5} | {f"src/package/module_{i}.py": 4 for i in range(300)}
+    for limit in (5, 40, 200, 600):
+        out = compact_artifact_content(content=_diff(files), kind="diff", max_tokens=limit).compacted_content
+        assert estimate_tokens(out) <= limit
+    named = len(re.findall(r"^### src/package/", out, re.M))
+    more = re.search(r"^\[\+(\d+) more files\]$", out, re.M)
+    assert named > 10 and more and named + int(more[1]) == 301
+    assert "uv.lock" not in out  # source files are named before lockfiles
+
+
+def test_line_numbers_count_only_newlines() -> None:
+    import re
+
+    source = "# page\x0cbreak   here\n" + _big_python(60, 3)
+    out = compact_artifact_content(content=source, file_path="b.py", max_tokens=600).compacted_content
+    name, line = re.findall(r"(\w+):(\d+)", out.split("# Not shown (name:line):")[1])[0]
+    assert re.search(rf"(class|def) {name}\b", source.split("\n")[int(line) - 1])
+    diff = _diff({"a.py": 1}).replace("+a_0 = ", "+page = '\x0c' + ")
+    assert "+page = '\x0c' + compute" in compact_artifact_content(content=diff, kind="diff").compacted_content
