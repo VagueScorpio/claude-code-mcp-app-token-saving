@@ -109,3 +109,7 @@ This session cannot create tags or releases directly — pushing the version bum
 5. Commit as `chore(release): bump version to X.Y.Z` and push to `main`.
 6. Watch CI, then the Release workflow; check the release page lists the `.whl` and `.tar.gz`.
 7. If the owner wants a download zip: `git archive --format=zip -o claude-token-saver-memory-vX.Y.Z.zip HEAD`.
+8. Update the installed command's label: `uv tool install --force --reinstall-package claude-token-saver-memory --editable .`
+   An editable install runs the new code by itself, but `uv tool list` keeps the old version until a reinstall.
+   Check that `uv tool list` and `claude-token-saver-memory --version` both say X.Y.Z. Ask the owner before
+   closing sessions or stopping servers (a running server can lock files on Windows and keeps the old code).
