@@ -48,6 +48,23 @@ def _cmd_status(cwd: str | None) -> int:
     return _print_json({**stats, **base})
 
 
+def _cmd_savings(transcripts_dir: Path | None, as_json: bool) -> int:
+    from claude_token_saver_memory.savings import (
+        build_savings_report,
+        default_transcripts_dir,
+        format_savings_report,
+    )
+
+    folder = (transcripts_dir or default_transcripts_dir()).expanduser()
+    if not folder.is_dir():
+        raise ValueError(f"No transcripts folder at {folder}")
+    report = build_savings_report(folder)
+    if as_json:
+        return _print_json(report.as_dict())
+    print(format_savings_report(report))
+    return 0
+
+
 _PROJECT_DB_RE = re.compile(r"^[0-9a-f]{16}\.db$")
 _PRUNE_COUNT_KEYS = ("retired_memories_deleted", "cached_artifacts_deleted", "metric_rows_folded")
 
@@ -191,6 +208,16 @@ def build_parser() -> argparse.ArgumentParser:
     stat_p = sub.add_parser("status", help="Show memory DB stats & estimated token savings.")
     stat_p.add_argument("--cwd", type=str, default=None)
 
+    save_p = sub.add_parser(
+        "savings",
+        help="Estimate tokens saved minus the tools' own cost, for every project.",
+    )
+    save_p.add_argument("--json", dest="as_json", action="store_true", help="Print JSON.")
+    save_p.add_argument(
+        "--transcripts-dir", type=Path, default=None,
+        help="Claude Code transcripts (default: ~/.claude/projects).",
+    )
+
     prune_p = sub.add_parser(
         "prune",
         help="Delete retired memories and old cache rows; fold old metrics (keeps totals).",
@@ -259,6 +286,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         )
     if args.command == "status":
         return _cmd_status(args.cwd)
+    if args.command == "savings":
+        return _cmd_savings(args.transcripts_dir, args.as_json)
     if args.command == "prune":
         return _cmd_prune(args.cwd, args.days, args.dry_run, args.all_dbs)
     if args.command == "doctor":

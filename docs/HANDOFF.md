@@ -1,16 +1,16 @@
 # Handoff — Gemini Antigravity → Claude Code
 
 Takeover notes, first written 2026-12-10 after a full read of the v0.1.2 code, updated for v0.2.0
-through v0.2.14. Think of this as the note a mechanic leaves on the clipboard: what state the car
+through v0.2.15. Think of this as the note a mechanic leaves on the clipboard: what state the car
 is in, what was just fixed, and what still rattles.
 
-## Current state (v0.2.14)
+## Current state (v0.2.15)
 
-| Check | Result (Windows 11, 2026-12-14) |
+| Check | Result (Windows 11, 2026-12-15) |
 | --- | --- |
 | `uv sync --locked --group dev` | OK |
 | `uv run ruff check src tests` | All checks passed |
-| `uv run pytest` | 165 passed, 3 skipped (POSIX-only), offline |
+| `uv run pytest` | 174 passed, 3 skipped (POSIX-only), offline |
 | `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter Python + TypeScript, fastembed all true |
 
 - No Gemini/Antigravity-specific files are in the repo (no `GEMINI.md`, `.agent/`, `AGENTS.md`).
@@ -21,7 +21,7 @@ is in, what was just fixed, and what still rattles.
 - GitHub Actions passed on Windows and Ubuntu for Python 3.11, 3.12 and 3.13 (run for commit
   3c76019, which holds all v0.2.0 code; the release commit only changed version numbers and docs).
 
-## Done since the takeover (v0.2.0 – v0.2.14)
+## Done since the takeover (v0.2.0 – v0.2.15)
 
 | Former issue / step | What was done |
 | --- | --- |
@@ -37,6 +37,7 @@ is in, what was just fixed, and what still rattles.
 | Live check on Windows (v0.2.5) | Server hang and PreCompact stale errors fixed; saving in one session and loading in the next confirmed in real sessions. |
 | Lost updates, dropped error lines, PreCompact gaps (v0.2.6) | Newest wording wins on a near-duplicate; more error formats kept in logs; PreCompact keeps hand-written notes and reads newer task lists and shell edits. |
 | Small compaction gaps (v0.2.7) | Shrunk diffs say renamed/copied/new/deleted; plain logs are detected by content; meaning-only searches report `vector`. |
+| Savings report (v0.2.15) | New `savings` command: tokens saved minus the tools' own cost, for every project, from Claude Code's transcripts. |
 | Cancel crash (v0.2.14) | A cancel that arrives while an answer waits to be sent no longer ends the server (MCP SDK 1.x bug, worked around in `server._UninterruptedSend`). |
 | Large code files (v0.2.13) | The default outline grows (at most 2500 tokens) until it names every definition. |
 | Small files (v0.2.12) | No statistics under 300 tokens; the whole file (`complete: true`) when an outline would save little. |

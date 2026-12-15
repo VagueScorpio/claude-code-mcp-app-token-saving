@@ -36,6 +36,9 @@ COMPACT_STATS_MIN_TOKENS = 300  # smaller inputs are sent without statistics (ab
 # above this size only the start is kept, behind a note, so the cache doesn't store huge blobs.
 GENERIC_FALLBACK_MAX_TOKENS = MAX_EXPAND_MAX_TOKENS
 SESSION_BOOTSTRAP_MAX_TOKENS = 300
+# Size of the four tool definitions, charged once per session by the `savings` report
+# (measured, so that the report needn't load the server; a test keeps it current).
+TOOL_DESCRIPTIONS_TOKENS = 1070
 # Safety net for task_state rows written before the 100-token summary cap (or edited by hand);
 # new summaries are already capped lower, so this normally changes nothing.
 TASK_STATE_MAX_TOKENS = 150

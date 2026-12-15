@@ -107,7 +107,7 @@ claude-token-saver-memory doctor --warmup
 **What you should see (JSON output):**
 ```json
 {
-  "version": "0.2.14",
+  "version": "0.2.15",
   "sqlite_fts5": true,
   "sqlite_vec": true,
   "tree_sitter_python": true,
@@ -238,6 +238,11 @@ Now you'll see something like:
 }
 ```
 Each project gets its own separate database file inside `~/.claude/mcp-memory/`, so your projects never mix together!
+
+That number is the saving before costs. To see every project, with the tool's own cost taken off, run:
+```bash
+claude-token-saver-memory savings
+```
 
 ---
 

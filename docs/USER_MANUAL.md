@@ -365,6 +365,14 @@ Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `sa
 ### `claude-token-saver-memory status [--cwd <DIR>]`
 - **Purpose:** Prints JSON statistics for the repository at `--cwd` (or current directory): `project_root`, `project_hash`, `branch`, `db_exists`, `db_path`, and (when the DB exists) `sqlite_vec_enabled`, `active_memories`, `by_category`, `embeddings_stored`, `cached_artifacts`, `metric_events`, `estimated_tokens_saved`, and `schema_version`.
 
+### `claude-token-saver-memory savings [--json] [--transcripts-dir <DIR>]`
+- **Purpose:** Estimates how many tokens the tools saved, minus what they cost, for all your projects (since v0.2.15). Think of it as a receipt that shows the membership fee next to the discounts. It only reads; nothing is changed or sent anywhere.
+- **Where the numbers come from:** Claude Code's own transcripts in `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`). Claude Code deletes old transcripts, so the report covers only the sessions it still has.
+- **Counted as saved:** the full size of each file, log or diff given to `compact_artifact`. A file counts once per session.
+- **Counted as cost:** the tools' arguments and results, later reads of a file that had been outlined (up to the file's size), the notes loaded at session start, and the tool descriptions (once per session that used a tool).
+- **Not counted:** work a saved memory spared Claude, which can't be measured, so a net cost doesn't prove the tools were no use. Also not counted: the short block in `~/.claude/CLAUDE.md`, tool descriptions in sessions that never used a tool, files read by shell commands, and re-sending the same text on later turns.
+- **Output:** a short table, or JSON with `--json` (`total` and `projects`, each with `sessions`, `calls`, `original_tokens`, `cost_tokens` and `net_tokens_saved`).
+
 ### `claude-token-saver-memory doctor [--warmup]`
 - **Purpose:** Prints a JSON diagnostic report verifying `version`, `platform`, `python`, `memory_dir`, `embed_model`, `git_available`, `claude_cli_available`, `sqlite_fts5`, `sqlite_vec`, `tree_sitter_python`, `tree_sitter_typescript`, `fastembed_installed`, and (with `--warmup`) `fastembed_warmup`.
 
@@ -543,7 +551,7 @@ No. `install` backs up `settings.json` to `settings.json.bak` and merges only `c
 The software degrades gracefully: if `sqlite-vec` cannot load, vector search falls back to NumPy cosine similarity over stored BLOBs; if `fastembed` cannot load (or is disabled), search falls back to SQLite FTS5 BM25 keyword search.
 
 **Q5: How do I check how many tokens I have saved?**
-Run `claude-token-saver-memory status` inside your repository and check `estimated_tokens_saved` and `metric_events`.
+Run `claude-token-saver-memory savings`. It covers every project and subtracts what the tools themselves cost. `estimated_tokens_saved` in `status` is the saving for one repository, before those costs.
 
 **Q6: Why did `memory_checkpoint` return `"status": "deduplicated"` instead of `"created"`?**
 An active memory in the same `(project_hash, branch, category)` already had identical normalized text or cosine similarity `>= 0.92`. Rather than creating clutter, the server updated the existing entry with your new wording and merged your `file_refs` and `raw_context` into it. The old wording stays in `raw_context`.
@@ -666,7 +674,7 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 # Documentation Audit
 
 ## Documentation Coverage
-This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.14`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
+This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.15`: all 7 CLI subcommands (`serve`, `hook`, `install`, `status`, `savings`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
 - Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.6: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (126 tests) plus `ruff check src tests` (clean).

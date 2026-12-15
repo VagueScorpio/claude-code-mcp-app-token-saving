@@ -10,7 +10,7 @@ and shrinks big inputs (Python files, test logs, git diffs) before they enter th
 Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
 (short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
 
-- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.14**
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.15**
 - Python >= 3.11, managed with `uv`, built with Hatchling
 - Targets: **Windows (primary)** and **Linux**. Every change must work on both.
 - Originally built with Gemini Antigravity; now maintained in Claude Code.
@@ -20,10 +20,11 @@ Think of it as a filing cabinet next to the desk: Claude keeps only index cards 
 ```bash
 uv sync --group dev                       # install deps + dev tools
 uv run ruff check src tests               # lint (must pass)
-uv run pytest                             # 168 tests, a few seconds, fully offline
+uv run pytest                             # 177 tests, a few seconds, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
+uv run claude-token-saver-memory savings  # tokens saved minus the tools' own cost, all projects
 uv run claude-token-saver-memory prune --dry-run   # what cleanup would remove (add --all for every project)
 ```
 
@@ -36,9 +37,10 @@ This session can't create tags/releases itself; bumping the version and pushing 
 
 ```
 src/claude_token_saver_memory/
-  cli.py            argparse entry: serve | hook session-start|pre-compact | install | status | prune | doctor
+  cli.py            argparse entry: serve | hook session-start|pre-compact | install | status | savings | prune | doctor
   server.py         FastMCP app; MemoryService holds the 4 tools; path confinement for compact_artifact
   config.py         Config.from_env(), all numeric limits (token caps, budgets), UTF-8 stdio, hook stdin reader
+  savings.py        `savings` report: reads Claude Code transcripts, saved tokens minus own cost
   project.py        git root / branch / project_hash (sha256 of remote+path, first 16 hex)
   files.py          path confinement, CRLF->LF normalized SHA-256, stale/missing file checks
   tokens.py         offline token estimator + truncate_to_tokens (binary search)

@@ -1,4 +1,4 @@
-# Next session: after v0.2.14
+# Next session: after v0.2.15
 
 Paste this file (or point Claude Code at it) at the start of a new session.
 
@@ -7,11 +7,11 @@ Paste this file (or point Claude Code at it) at the start of a new session.
 
 ---
 
-## 1. Where things stand (2026-12-14)
+## 1. Where things stand (2026-12-15)
 
 | Item | State |
 | --- | --- |
-| Version | **0.2.14** (see `git log` / the release page for whether it is pushed) |
+| Version | **0.2.15** (see `git log` / the release page for whether it is pushed) |
 | Audit | All 28 findings closed: 27 fixed, 1 kept as is (F-025). See `docs/audit/AUDIT_REPORT_v1.0.md`. |
 | Workflow | Everything is committed straight to `main`. Pushing a version bump publishes a release once CI passes. |
 
@@ -50,7 +50,7 @@ uv run pytest
 uv run claude-token-saver-memory doctor
 ```
 
-Expect 168 tests with no failures (a few are skipped depending on the system) and every `doctor` check `true`. `git pull` fetches anything pushed after the
+Expect 177 tests with no failures (a few are skipped depending on the system) and every `doctor` check `true`. `git pull` fetches anything pushed after the
 zip was made. The zip already points `origin` at the GitHub repo. If the PC isn't logged in to
 GitHub, the first push asks you to log in (Git Credential Manager on Windows, or `gh auth login`).
 

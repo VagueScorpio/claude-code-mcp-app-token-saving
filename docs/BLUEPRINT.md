@@ -110,7 +110,7 @@ Module files:
 
 ```
 src/claude_token_saver_memory/
-  __init__.py  __main__.py  cli.py  server.py  config.py  project.py  files.py  tokens.py
+  __init__.py  __main__.py  cli.py  server.py  config.py  savings.py  project.py  files.py  tokens.py
   db/schema.py  db/store.py
   embeddings/provider.py
   compaction/router.py  compaction/ast_python.py  compaction/ast_typescript.py
@@ -276,6 +276,7 @@ or returns the command to run manually.
 | `hook session-start` / `hook pre-compact` | Hook entry points (section 10). |
 | `install [--claude-md] [--register-mcp] [--uninstall] [--settings-path P] [--claude-md-path P]` | Set up Claude Code. |
 | `status [--cwd DIR]` | Project root, hash, branch, DB path, counts by category, embeddings, cache entries, estimated tokens saved. |
+| `savings [--json] [--transcripts-dir DIR]` | Read-only. Scan `~/.claude/projects/**/*.jsonl` (or `$CLAUDE_CONFIG_DIR/projects`): original size of compacted inputs (a file counts once per transcript) minus tool arguments and results, later `Read`s of an outlined file (capped at its size), SessionStart notes, and tool descriptions (`TOOL_DESCRIPTIONS_TOKENS` per session that used a tool). Records copied into forked sessions count once. |
 | `prune [--days 30] [--dry-run] [--cwd DIR \| --all]` | Delete retired memories (and their embeddings/vectors) and cache rows older than N days; replace old metric rows with one summed row per event_type (totals preserved); VACUUM. Never touches active memories. `--all` runs this on every `<16 hex>.db` in the memory dir (other files untouched), reports per-DB results and totals, continues past a failing DB, and exits 1 if any failed. |
 | `doctor [--warmup]` | Check FTS5, sqlite-vec, tree-sitter Python and TypeScript grammars, fastembed; `--warmup` downloads/loads the model. |
 
@@ -323,7 +324,7 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 168 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 177 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases
