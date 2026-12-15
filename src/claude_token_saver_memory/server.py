@@ -11,7 +11,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
+import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.server.stdio import stdio_server
 
 from claude_token_saver_memory.compaction.router import compact_artifact_content
 from claude_token_saver_memory.config import (
@@ -315,6 +317,46 @@ def create_server(
     return mcp, service
 
 
+class _UninterruptedSend:
+    """The server's outgoing stream, with sends that a cancelled call can't break off.
+
+    When a client cancels a call whose answer is waiting to be written, MCP SDK 1.x lets the cancel
+    escape (RequestResponder.__exit__ drops its cancel scope's result), and that ends the server.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+        self._waiting: set[Any] = set()
+
+    async def send(self, item: Any) -> None:
+        message = item.message.root
+        # Only answers have an id but no method. Cancelling adds a second answer ("Request
+        # cancelled") to a call whose real one is already on its way: send just one.
+        answers = None if hasattr(message, "method") else getattr(message, "id", None)
+        if answers is not None and answers in self._waiting:
+            return
+        self._waiting.add(answers)
+        try:
+            with anyio.CancelScope(shield=True):
+                await self._stream.send(item)
+        finally:
+            self._waiting.discard(answers)
+
+    async def __aenter__(self) -> _UninterruptedSend:
+        await self._stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self._stream.__aexit__(*exc)
+
+
+async def _serve_stdio(mcp: FastMCP) -> None:
+    """FastMCP.run_stdio_async, with _UninterruptedSend around the outgoing stream."""
+    server = mcp._mcp_server
+    async with stdio_server() as (read, write):
+        await server.run(read, _UninterruptedSend(write), server.create_initialization_options())
+
+
 def run_stdio_server(config: Config | None = None) -> None:
     """Start the local MCP server over stdio with Windows-safe UTF-8 streams."""
     configure_utf8_stdio()
@@ -328,4 +370,4 @@ def run_stdio_server(config: Config | None = None) -> None:
         cfg = replace(cfg, allowed_roots=(detect_project_context(None).root.resolve(),))
     mcp, _ = create_server(config=cfg)
     prepare_stdin_for_serve()
-    mcp.run(transport="stdio")
+    anyio.run(_serve_stdio, mcp)

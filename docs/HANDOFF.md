@@ -1,16 +1,16 @@
 # Handoff — Gemini Antigravity → Claude Code
 
 Takeover notes, first written 2026-12-10 after a full read of the v0.1.2 code, updated for v0.2.0
-through v0.2.13. Think of this as the note a mechanic leaves on the clipboard: what state the car
+through v0.2.14. Think of this as the note a mechanic leaves on the clipboard: what state the car
 is in, what was just fixed, and what still rattles.
 
-## Current state (v0.2.13)
+## Current state (v0.2.14)
 
 | Check | Result (Windows 11, 2026-12-14) |
 | --- | --- |
 | `uv sync --locked --group dev` | OK |
 | `uv run ruff check src tests` | All checks passed |
-| `uv run pytest` | 164 passed, 3 skipped (POSIX-only), offline |
+| `uv run pytest` | 165 passed, 3 skipped (POSIX-only), offline |
 | `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter Python + TypeScript, fastembed all true |
 
 - No Gemini/Antigravity-specific files are in the repo (no `GEMINI.md`, `.agent/`, `AGENTS.md`).
@@ -21,7 +21,7 @@ is in, what was just fixed, and what still rattles.
 - GitHub Actions passed on Windows and Ubuntu for Python 3.11, 3.12 and 3.13 (run for commit
   3c76019, which holds all v0.2.0 code; the release commit only changed version numbers and docs).
 
-## Done since the takeover (v0.2.0 – v0.2.13)
+## Done since the takeover (v0.2.0 – v0.2.14)
 
 | Former issue / step | What was done |
 | --- | --- |
@@ -37,6 +37,7 @@ is in, what was just fixed, and what still rattles.
 | Live check on Windows (v0.2.5) | Server hang and PreCompact stale errors fixed; saving in one session and loading in the next confirmed in real sessions. |
 | Lost updates, dropped error lines, PreCompact gaps (v0.2.6) | Newest wording wins on a near-duplicate; more error formats kept in logs; PreCompact keeps hand-written notes and reads newer task lists and shell edits. |
 | Small compaction gaps (v0.2.7) | Shrunk diffs say renamed/copied/new/deleted; plain logs are detected by content; meaning-only searches report `vector`. |
+| Cancel crash (v0.2.14) | A cancel that arrives while an answer waits to be sent no longer ends the server (MCP SDK 1.x bug, worked around in `server._UninterruptedSend`). |
 | Large code files (v0.2.13) | The default outline grows (at most 2500 tokens) until it names every definition. |
 | Small files (v0.2.12) | No statistics under 300 tokens; the whole file (`complete: true`) when an outline would save little. |
 | Large diffs (v0.2.11) | A diff over `max_tokens` names every file, shows small changes whole, and gives the line range of the rest. |
@@ -65,15 +66,10 @@ is in, what was just fixed, and what still rattles.
 8. **Large outlines and diffs still need a second step.** When the result is cut, the client gets the
    names and lines of what was cut, not the code itself. It reads those lines or calls again with a larger
    `max_tokens`.
-9. **A cancel at the wrong moment ends the server.** If the client cancels a call whose finished answer
-   is still waiting to be written, MCP SDK 1.30.0 lets the cancel signal escape
-   (`RequestResponder.__exit__` ignores the result of its cancel scope) and the server exits. Rare; found
-   by the soak test on 2026-12-14, also in v0.2.12 and probably older versions.
 
 ## Suggested next steps (ask the owner before starting any)
 
-- Fix known issue 9, for example by shielding the sending of an answer from cancellation, with a test
-  that forces the timing: a client that doesn't read, three large answers, then a cancel of the last.
+None at the moment.
 
 New language outlines are on hold by the owner's choice (2026-12-13). Don't suggest them.
 

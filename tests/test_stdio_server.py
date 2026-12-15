@@ -13,6 +13,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -54,15 +55,8 @@ class _StdioClient:
         return json.loads(result["content"][0]["text"])
 
 
-def test_tools_answer_over_real_stdio(sample_repo: Path, tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", "-b", "stdio-test"], cwd=sample_repo, check=True)
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
-         "--allow-empty", "-m", "x"],
-        cwd=sample_repo,
-        check=True,
-    )
-    proc = subprocess.Popen(
+def _start_server(sample_repo: Path, tmp_path: Path) -> subprocess.Popen[str]:
+    return subprocess.Popen(
         [sys.executable, "-m", "claude_token_saver_memory", "serve"],
         cwd=sample_repo,
         env={
@@ -76,16 +70,61 @@ def test_tools_answer_over_real_stdio(sample_repo: Path, tmp_path: Path) -> None
         text=True,
         encoding="utf-8",
     )
+
+
+INITIALIZE = {
+    "protocolVersion": "2024-11-05",
+    "capabilities": {},
+    "clientInfo": {"name": "test", "version": "0"},
+}
+
+
+def test_cancel_while_an_answer_waits_to_be_sent_keeps_the_server_alive(
+    sample_repo: Path, tmp_path: Path
+) -> None:
+    """MCP SDK 1.x lets such a cancel escape, which used to end the whole server."""
+    proc = _start_server(sample_repo, tmp_path)
+
+    def send(method: str, params: dict[str, Any], **extra: Any) -> None:
+        msg = {"jsonrpc": "2.0", "method": method, "params": params, **extra}
+        proc.stdin.write(json.dumps(msg) + "\n")
+        proc.stdin.flush()
+
+    try:
+        send("initialize", INITIALIZE, id=0)
+        proc.stdout.readline()
+        send("notifications/initialized", {})
+        big = {"content": "word " * 60_000, "max_tokens": 10**6}
+        for call_id in (1, 2, 3):
+            send("tools/call", {"name": "compact_artifact", "arguments": big}, id=call_id)
+        time.sleep(3)  # nobody reads: answer 1 fills the pipe, answers 2 and 3 wait
+        send("notifications/cancelled", {"requestId": 3, "reason": "test"})
+        time.sleep(0.5)
+        client = _StdioClient(proc)  # starts reading
+        send("tools/list", {}, id=9)
+        answered = []
+        while 9 not in answered:
+            answered.append(json.loads(client._lines.get(timeout=REPLY_TIMEOUT_SECONDS)).get("id"))
+        assert sorted(answered) == [1, 2, 3, 9]  # one answer each
+        proc.stdin.close()
+        assert proc.wait(timeout=10) == 0
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+def test_tools_answer_over_real_stdio(sample_repo: Path, tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", "-b", "stdio-test"], cwd=sample_repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
+         "--allow-empty", "-m", "x"],
+        cwd=sample_repo,
+        check=True,
+    )
+    proc = _start_server(sample_repo, tmp_path)
     try:
         client = _StdioClient(proc)
-        client.request(
-            "initialize",
-            {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "test", "version": "0"},
-            },
-        )
+        client.request("initialize", INITIALIZE)
         client.send("notifications/initialized")
         saved = client.call_tool(
             "memory_checkpoint", {"category": "decision", "summary": "Tokens use RS256 → ok"}
