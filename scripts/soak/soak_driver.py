@@ -31,6 +31,7 @@ from churn import ScratchRepo, noisy_log, remove_tree, truth_hash
 from claude_token_saver_memory import __version__
 from claude_token_saver_memory.compaction.ast_python import detect_code_language, skeletonize_code
 from claude_token_saver_memory.compaction.router import detect_artifact_kind
+from claude_token_saver_memory.config import MAX_RECALL_BUDGET, MIN_RECALL_BUDGET
 from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -416,10 +417,10 @@ class Soak:
         num, data, text = self.call(srv, "memory_recall", args, tag=tag)
         if data is None:
             return None
-        budget = max(50, min(args.get("token_budget", 500), 2000))
+        budget = max(MIN_RECALL_BUDGET, min(args.get("token_budget", 500), MAX_RECALL_BUDGET))
         used, whole = data["tokens_used"], estimate_tokens(text)
         if used > budget:
-            flags = sum(len(m["stale"]) for m in data["memories"])
+            flags = sum(len(m.get("stale", [])) for m in data["memories"])
             self.fail("budgets", f"tokens_used {used} > budget {budget} "
                       f"({len(data['memories'])} memories, {flags} flags)", num)
         self.bump("recalls")
@@ -427,12 +428,13 @@ class Soak:
         if whole > budget:
             self.bump("recall_json_over_budget")
             self.peak("recall_json_worst_pct_of_budget", round(100 * whole / budget))
+            self.fail("budgets", f"whole result {whole} tokens > budget {budget}", num)
         if quiet and before[0] % 2 == 0:
             checks = []
             for m in data["memories"]:
                 if m["id"] in self.refs and m["id"] not in self.unsure:
                     flags, hidden = {}, 0
-                    for f in m["stale"]:
+                    for f in m.get("stale", []):
                         if count := re.match(r"\[\+?(\d+) (?:more|files) STALE/MISSING\]$", f):
                             hidden = int(count[1])
                             continue
@@ -510,7 +512,7 @@ class Soak:
             " ".join(rng.sample(WORDS, 3)), "what did we decide about the login timeout?",
             rng.choice(known), "zzqx blorp 漢字", 'AND OR NOT "near( *',
         ])
-        args = {"query": query, "token_budget": rng.choice([50, 500, 500, 2000, 0, 99999])}
+        args = {"query": query, "token_budget": rng.choice([50, 100, 150, 500, 500, 2000, 0, 99999])}
         if rng.random() < 0.2:
             args["category"] = rng.choice(CATEGORIES)
         if rng.random() < 0.15:
@@ -866,7 +868,7 @@ class Soak:
         (self.repo.root / files[4]).write_bytes(lf.replace(b"\n", b"\r\n"))
         d = Server("d", self.repo.root, self.env, self.out)
         res = self.recall(d, {"query": marker, "token_budget": 2000}, tag="restart")
-        flags = [m["stale"] for m in (res or {}).get("memories", []) if saved and m["id"] == saved["id"]]
+        flags = [m.get("stale", []) for m in (res or {}).get("memories", []) if saved and m["id"] == saved["id"]]
         want = [f"[STALE: {files[0]} modified]", f"[STALE: {files[1]} modified]", f"[MISSING: {files[2]}]"]
         self.info["restart_flags"] = flags
         if flags != [want]:

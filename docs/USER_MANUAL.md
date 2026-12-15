@@ -253,7 +253,7 @@ Searches saved memories before running broad codebase searches, returning only c
 Exposed as the MCP tool `memory_recall`.
 
 ### What It Does
-1. Clamps `token_budget` to `[50, 2000]`.
+1. Clamps `token_budget` to `[100, 2000]`. The budget covers the whole result, JSON included.
 2. Runs FTS5 BM25 keyword search (safely quoting all tokens so `AND`/`OR`/`NOT`/punctuation never cause syntax errors) and vector similarity search (`sqlite-vec` `vec0` when available, otherwise NumPy cosine over stored BLOBs).
 3. Merges rankings via Reciprocal Rank Fusion (`k = 60`), applies a `1.25x` boost to entries matching the active branch, and falls back to the 20 most recent active memories (`search_mode: "recent"`) if neither FTS5 nor vector search matches.
 4. Greedily packs summaries within `token_budget`, re-hashing referenced files on disk to attach `[STALE: <path> modified]` or `[MISSING: <path>]` tags. If a small budget can't hold every tag, the rest are counted, for example `[+6 more STALE/MISSING]`; `memory_expand` lists them all.
@@ -263,17 +263,17 @@ Exposed as the MCP tool `memory_recall`.
 | Parameter | Required | Type | Default | Constraints |
 | --- | --- | --- | --- | --- |
 | `query` | Yes | string | — | Search text (keywords or natural language). |
-| `token_budget` | No | integer | `500` | Clamped to `50..2000`. |
+| `token_budget` | No | integer | `500` | Clamped to `100..2000`. Covers the whole result. |
 | `category` | No | string \| null | `null` | Optional filter: `"decision"`, `"bugfix"`, `"architecture"`, `"task_state"`, or `"file_summary"`. |
 | `branch` | No | string \| null | `null` | When specified, restricts results strictly to that branch; when omitted, searches all branches with a `1.25x` boost for the current branch. |
 | `cwd` | No | string \| null | `null` | Existing directory path. |
 
 ### Expected Result & Output
-Returns JSON with `branch`, `search_mode` (`"hybrid"` = keywords and meaning, `"fts5"` = keywords only, `"vector"` = meaning only, `"recent"` = nothing matched, newest shown), `tokens_used`, `token_budget`, `truncated_by_budget`, and `memories` (each with `id`, `category`, `branch`, `summary`, `stale`, `expandable`).
+Returns JSON with `branch`, `search_mode` (`"hybrid"` = keywords and meaning, `"fts5"` = keywords only, `"vector"` = meaning only, `"recent"` = nothing matched, newest shown), `tokens_used` (the size of the whole result), `token_budget`, `truncated_by_budget`, and `memories`. Each memory has `id`, `category` and `summary`. To save tokens, `branch` appears only when it differs from the result's branch, `stale` only when a file changed, and `expandable: true` only when details are stored.
 
 ### Common Mistakes & Tips
 - Setting `token_budget` too high defeats token savings; `300`–`500` is typical for orientation.
-- If `expandable` is `false`, there is no `raw_context` stored, so calling `memory_expand` is unnecessary.
+- If `expandable` is missing, there is no `raw_context` stored, so calling `memory_expand` is unnecessary.
 
 ### Related Features
 `memory_checkpoint`, `memory_expand`, `SessionStart` hook.
@@ -634,7 +634,7 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 | Tool | Key Parameters | Budget / Cap |
 | --- | --- | --- |
 | `memory_checkpoint` | `category`, `summary`, `raw_context`, `file_refs` | `summary <= 100` tokens |
-| `memory_recall` | `query`, `token_budget`, `category`, `branch` | `50..2000` tokens (default `500`) |
+| `memory_recall` | `query`, `token_budget`, `category`, `branch` | `100..2000` tokens (default `500`) |
 | `memory_expand` | `memory_id`, `max_tokens` | `50..8000` tokens (default `1500`) |
 | `compact_artifact` | `content` or `file_path`, `kind`, `max_tokens`, `save_summary` | default `600` tokens, file `<= 5 MiB` |
 
@@ -664,7 +664,7 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 # Documentation Audit
 
 ## Documentation Coverage
-This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.8`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
+This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.9`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
 - Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.6: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (126 tests) plus `ruff check src tests` (clean).

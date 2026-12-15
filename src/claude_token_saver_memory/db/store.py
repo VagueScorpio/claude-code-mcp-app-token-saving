@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +21,7 @@ from claude_token_saver_memory.config import (
     MAX_EXPAND_MAX_TOKENS,
     MAX_MERGED_RAW_CONTEXT_TOKENS,
     MAX_RECALL_BUDGET,
+    MIN_RECALL_BUDGET,
     SESSION_BOOTSTRAP_MAX_TOKENS,
     TASK_STATE_MAX_TOKENS,
 )
@@ -105,6 +106,52 @@ class RecallResult:
     token_budget: int
     search_mode: str  # "hybrid" | "fts5" | "vector" | "recent"
     truncated_by_budget: bool = False
+    branch: str = ""
+
+    def to_payload(self) -> dict[str, Any]:
+        """The memory_recall tool result. Empty or repeated fields are left out to save tokens."""
+        return _recall_payload(
+            self.branch,
+            self.search_mode,
+            self.tokens_used,
+            self.token_budget,
+            self.truncated_by_budget,
+            self.items,
+        )
+
+
+def _recall_payload(
+    branch: str,
+    search_mode: str,
+    tokens_used: int,
+    token_budget: int,
+    truncated: bool,
+    items: list[MemoryItem],
+) -> dict[str, Any]:
+    memories = []
+    for item in items:
+        entry: dict[str, Any] = {"id": item.id, "category": item.category}
+        if item.branch != branch:
+            entry["branch"] = item.branch
+        entry["summary"] = item.summary
+        if item.staleness_flags:
+            entry["stale"] = item.staleness_flags
+        if item.has_raw_context:
+            entry["expandable"] = True
+        memories.append(entry)
+    return {
+        "branch": branch,
+        "search_mode": search_mode,
+        "tokens_used": tokens_used,
+        "token_budget": token_budget,
+        "truncated_by_budget": truncated,
+        "memories": memories,
+    }
+
+
+def _payload_tokens(payload: dict[str, Any]) -> int:
+    # The MCP SDK sends a dict result as JSON indented by 2; json.dumps gives the same text.
+    return estimate_tokens(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
 @dataclass
@@ -413,7 +460,7 @@ class MemoryStore:
             raise ValueError(
                 f"Invalid category '{category}'. Expected one of: {', '.join(VALID_CATEGORIES)}"
             )
-        budget = max(50, min(int(token_budget), MAX_RECALL_BUDGET))
+        budget = max(MIN_RECALL_BUDGET, min(int(token_budget), MAX_RECALL_BUDGET))
         fts_expr = build_fts_query(query)
         query_vec = self.embedder.embed(query) if query.strip() else None
 
@@ -450,11 +497,13 @@ class MemoryStore:
             ).fetchall()
 
             if not all_rows:
+                mode = "fts5" if query_vec is None else "hybrid"
                 return RecallResult(
                     items=[],
-                    tokens_used=0,
+                    tokens_used=_payload_tokens(_recall_payload(branch, mode, 0, budget, False, [])),
                     token_budget=budget,
-                    search_mode="fts5" if query_vec is None else "hybrid",
+                    search_mode=mode,
+                    branch=branch,
                 )
 
             row_by_id = {str(r["id"]): r for r in all_rows}
@@ -570,55 +619,63 @@ class MemoryStore:
 
             scored.sort(key=lambda pair: pair[1], reverse=True)
 
-            # 4) Greedy token-budget packing + live file hash staleness check
+            # 4) Greedy token-budget packing + live file hash staleness check. The cost is the
+            # whole tool result as sent, with tokens_used at its largest value (the budget).
+            def cost(packed: list[MemoryItem]) -> int:
+                return _payload_tokens(
+                    _recall_payload(branch, search_mode, budget, budget, False, packed)
+                )
+
             items: list[MemoryItem] = []
-            tokens_used = 0
+            tokens_used = cost(items)
             raw_tokens_avoided = 0
             truncated_by_budget = False
             accessed_ids: list[str] = []
 
             for mid, _score in scored:
                 row = row_by_id[mid]
-                # Flags only add tokens, so a candidate that can't fit without them can be skipped
-                # before its files are hashed (same result, less disk work).
+                # A memory adds at least its summary and some JSON, so one that can't fit even
+                # without flags is skipped before its files are hashed.
                 if items and tokens_used + int(row["token_cost"]) + 12 > budget:
                     truncated_by_budget = True
                     continue
                 file_refs = _parse_file_refs(row["file_refs"])
                 statuses = check_file_refs_staleness(file_refs, project_root)
-                flags = format_staleness_flags(statuses)
-
-                flag_tokens = estimate_tokens(" ".join(flags))
-                entry_tokens = int(row["token_cost"]) + flag_tokens + 12
-                if items and tokens_used + entry_tokens > budget:
+                item = MemoryItem(
+                    id=mid,
+                    category=str(row["category"]),
+                    branch=str(row["branch"]),
+                    summary=str(row["summary"]),
+                    staleness_flags=format_staleness_flags(statuses),
+                    has_raw_context=bool(row["has_raw"]),
+                )
+                packed_cost = cost([*items, item])
+                if packed_cost > budget and items:
                     truncated_by_budget = True
                     continue
-                if not items and entry_tokens > budget:
-                    # Always fit at least the single top result within budget: flags get what the
-                    # summary leaves over, but at least half.
-                    room = budget - 12
-                    flags = fit_staleness_flags(
-                        flags, max(room // 2, room - int(row["token_cost"]))
+                if packed_cost > budget:
+                    # Always fit the top result: flags get what the summary leaves over, but at
+                    # least half; then the summary is cut to the rest.
+                    bare = replace(item, summary="", staleness_flags=[])
+                    room = budget - cost([bare])
+                    limit = cost([bare]) + max(room // 2, room - int(row["token_cost"]))
+                    item.staleness_flags = fit_staleness_flags(
+                        item.staleness_flags,
+                        lambda flags, bare=bare, limit=limit: (
+                            cost([replace(bare, staleness_flags=flags)]) <= limit
+                        ),
                     )
-                    flag_tokens = estimate_tokens(" ".join(flags))
-                    summary_budget = room - flag_tokens
-                    summary_text, _ = truncate_to_tokens(str(row["summary"]), summary_budget)
-                    entry_tokens = estimate_tokens(summary_text) + flag_tokens + 12
-                else:
-                    summary_text = str(row["summary"])
-
-                has_raw = bool(row["has_raw"])
-                items.append(
-                    MemoryItem(
-                        id=mid,
-                        category=str(row["category"]),
-                        branch=str(row["branch"]),
-                        summary=summary_text,
-                        staleness_flags=flags,
-                        has_raw_context=has_raw,
-                    )
-                )
-                tokens_used += entry_tokens
+                    left = budget - cost([replace(item, summary="")])
+                    item.summary, _ = truncate_to_tokens(item.summary, max(0, left))
+                    while item.summary and cost([item]) > budget:
+                        smaller = max(0, estimate_tokens(item.summary) - 1)
+                        item.summary, _ = truncate_to_tokens(item.summary, smaller)
+                    packed_cost = cost([item])
+                    if packed_cost > budget:
+                        truncated_by_budget = True
+                        continue
+                items.append(item)
+                tokens_used = packed_cost
                 accessed_ids.append(mid)
 
             if accessed_ids:
@@ -654,6 +711,7 @@ class MemoryStore:
                 token_budget=budget,
                 search_mode=search_mode,
                 truncated_by_budget=truncated_by_budget,
+                branch=branch,
             )
 
     def expand(

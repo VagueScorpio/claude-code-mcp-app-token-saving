@@ -10,7 +10,7 @@ and shrinks big inputs (Python files, test logs, git diffs) before they enter th
 Think of it as a filing cabinet next to the desk: Claude keeps only index cards on the desk
 (short summaries) and pulls a full folder (`memory_expand`) only when it needs one.
 
-- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.8**
+- Package: `claude-token-saver-memory`, import name `claude_token_saver_memory`, version **0.2.9**
 - Python >= 3.11, managed with `uv`, built with Hatchling
 - Targets: **Windows (primary)** and **Linux**. Every change must work on both.
 - Originally built with Gemini Antigravity; now maintained in Claude Code.
@@ -20,7 +20,7 @@ Think of it as a filing cabinet next to the desk: Claude keeps only index cards 
 ```bash
 uv sync --group dev                       # install deps + dev tools
 uv run ruff check src tests               # lint (must pass)
-uv run pytest                             # 153 tests, a few seconds, fully offline
+uv run pytest                             # 154 tests, a few seconds, fully offline
 uv run pytest tests/test_hooks.py -v      # one file
 uv run claude-token-saver-memory doctor   # environment self-check (CI runs this)
 uv run claude-token-saver-memory status   # DB stats for the current repo
@@ -60,7 +60,8 @@ docs/               DESIGN.md, USER_MANUAL.md, TUTORIAL_ELI5.md, BLUEPRINT.md, H
 
 1. **Exactly four MCP tools**: `memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`.
    Tool schemas cost tokens every turn. Do not add a tool without a strong reason; keep descriptions one line.
-2. **Token caps live in `config.py`**: summary <= 100, recall budget 50..2000 (default 500),
+2. **Token caps live in `config.py`**: summary <= 100, recall budget 100..2000 (default 500,
+   counted over the whole JSON result),
    expand 50..8000 (default 1500), compact default 600, SessionStart bootstrap <= 300, task_state <= 150,
    dedup cosine >= 0.92. Change them there only.
 3. **Hooks never block Claude Code.** `hook session-start` and `hook pre-compact` always exit 0 and

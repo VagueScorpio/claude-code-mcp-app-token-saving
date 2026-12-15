@@ -164,24 +164,7 @@ class MemoryService:
             category=category,
             include_other_branches=not explicit_branch,
         )
-        return {
-            "branch": target_branch,
-            "search_mode": res.search_mode,
-            "tokens_used": res.tokens_used,
-            "token_budget": res.token_budget,
-            "truncated_by_budget": res.truncated_by_budget,
-            "memories": [
-                {
-                    "id": item.id,
-                    "category": item.category,
-                    "branch": item.branch,
-                    "summary": item.summary,
-                    "stale": item.staleness_flags,
-                    "expandable": item.has_raw_context,
-                }
-                for item in res.items
-            ],
-        }
+        return res.to_payload()
 
     @_errors_as_dict
     def memory_expand(

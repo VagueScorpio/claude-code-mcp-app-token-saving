@@ -39,7 +39,8 @@ def test_four_tool_progressive_disclosure_workflow(temp_config, embedder, sample
     assert len(recalled["memories"]) == 1
     assert recalled["memories"][0]["id"] == mem_id
     assert recalled["memories"][0]["expandable"] is True
-    assert recalled["memories"][0]["stale"] == []
+    assert "stale" not in recalled["memories"][0]  # left out when no file changed
+    assert "branch" not in recalled["memories"][0]  # same branch as the result
 
     expanded = service.memory_expand(memory_id=mem_id, cwd=str(sample_repo))
     assert "RS256" in expanded["raw_context"]
@@ -96,4 +97,44 @@ def test_memory_recall_honors_explicit_branch_filter(
         branch="feat/isolated",
         cwd=str(sample_repo),
     )
-    assert [m["branch"] for m in filtered["memories"]] == ["feat/isolated"]
+    assert filtered["branch"] == "feat/isolated"
+    assert [m.get("branch", filtered["branch"]) for m in filtered["memories"]] == ["feat/isolated"]
+
+
+def test_whole_recall_result_stays_within_token_budget(
+    temp_config, embedder, sample_repo: Path
+) -> None:
+    import pydantic_core
+
+    from claude_token_saver_memory.config import MIN_RECALL_BUDGET
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    _mcp, service = create_server(config=temp_config, embedder=embedder)
+    names = [f"src/pay/part_{i}.py" for i in range(6)]
+    (sample_repo / "src/pay").mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (sample_repo / name).write_text("x = 1\n", encoding="utf-8")
+    for i in range(12):
+        service.memory_checkpoint(
+            category="decision",
+            summary=f"Payment retry rule {i}: back off {i * 7} seconds when the gateway throttles calls",
+            raw_context="notes " * 40 if i % 2 else None,
+            file_refs=names[: i % 7],
+            cwd=str(sample_repo),
+        )
+    for name in names:
+        (sample_repo / name).write_text("x = 2\n", encoding="utf-8")
+
+    counts = []
+    for budget in (0, MIN_RECALL_BUDGET, 150, 300, 500, 2000):
+        res = service.memory_recall(
+            query="payment retry gateway", token_budget=budget, cwd=str(sample_repo)
+        )
+        # The same text the MCP SDK sends for a dict result.
+        whole = estimate_tokens(pydantic_core.to_json(res, fallback=str, indent=2).decode())
+        limit = max(budget, MIN_RECALL_BUDGET)
+        assert whole <= res["tokens_used"] <= limit, (budget, whole, res["tokens_used"])
+        assert res["memories"], budget
+        counts.append(len(res["memories"]))
+    assert counts == sorted(counts) and counts[0] == 1
+    assert res["truncated_by_budget"] is False and counts[-1] > 5  # 2000 holds every match

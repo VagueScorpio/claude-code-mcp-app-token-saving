@@ -6,11 +6,10 @@ import codecs
 import hashlib
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
-
-from claude_token_saver_memory.tokens import estimate_tokens
 
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 MAX_HASH_FILE_BYTES = 50 * 1024 * 1024
@@ -187,14 +186,14 @@ def format_staleness_flags(statuses: list[FileRefStatus]) -> list[str]:
     ]
 
 
-def fit_staleness_flags(flags: list[str], max_tokens: int) -> list[str]:
-    """Keep the flags that fit in max_tokens and count the rest, so no change is hidden."""
-    if estimate_tokens(" ".join(flags)) <= max_tokens:
+def fit_staleness_flags(flags: list[str], fits: Callable[[list[str]], bool]) -> list[str]:
+    """Keep the flags that fit and count the rest, so no change is hidden."""
+    if fits(flags):
         return flags
     best = [f"[{len(flags)} files STALE/MISSING]"]
     for shown in range(1, len(flags)):
         fitted = [*flags[:shown], f"[+{len(flags) - shown} more STALE/MISSING]"]
-        if estimate_tokens(" ".join(fitted)) > max_tokens:
+        if not fits(fitted):
             break
         best = fitted
     return best
