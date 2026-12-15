@@ -1,16 +1,16 @@
 # Handoff — Gemini Antigravity → Claude Code
 
 Takeover notes, first written 2026-12-10 after a full read of the v0.1.2 code, updated for v0.2.0
-through v0.2.11. Think of this as the note a mechanic leaves on the clipboard: what state the car
+through v0.2.12. Think of this as the note a mechanic leaves on the clipboard: what state the car
 is in, what was just fixed, and what still rattles.
 
-## Current state (v0.2.11)
+## Current state (v0.2.12)
 
 | Check | Result (Windows 11, 2026-12-14) |
 | --- | --- |
 | `uv sync --locked --group dev` | OK |
 | `uv run ruff check src tests` | All checks passed |
-| `uv run pytest` | 160 passed, 3 skipped (POSIX-only), offline |
+| `uv run pytest` | 161 passed, 3 skipped (POSIX-only), offline |
 | `claude-token-saver-memory doctor` | FTS5, sqlite-vec, tree-sitter Python + TypeScript, fastembed all true |
 
 - No Gemini/Antigravity-specific files are in the repo (no `GEMINI.md`, `.agent/`, `AGENTS.md`).
@@ -21,7 +21,7 @@ is in, what was just fixed, and what still rattles.
 - GitHub Actions passed on Windows and Ubuntu for Python 3.11, 3.12 and 3.13 (run for commit
   3c76019, which holds all v0.2.0 code; the release commit only changed version numbers and docs).
 
-## Done since the takeover (v0.2.0 – v0.2.11)
+## Done since the takeover (v0.2.0 – v0.2.12)
 
 | Former issue / step | What was done |
 | --- | --- |
@@ -37,6 +37,7 @@ is in, what was just fixed, and what still rattles.
 | Live check on Windows (v0.2.5) | Server hang and PreCompact stale errors fixed; saving in one session and loading in the next confirmed in real sessions. |
 | Lost updates, dropped error lines, PreCompact gaps (v0.2.6) | Newest wording wins on a near-duplicate; more error formats kept in logs; PreCompact keeps hand-written notes and reads newer task lists and shell edits. |
 | Small compaction gaps (v0.2.7) | Shrunk diffs say renamed/copied/new/deleted; plain logs are detected by content; meaning-only searches report `vector`. |
+| Small files (v0.2.12) | No statistics under 300 tokens; the whole file (`complete: true`) when an outline would save little. |
 | Large diffs (v0.2.11) | A diff over `max_tokens` names every file, shows small changes whole, and gives the line range of the rest. |
 | Large outlines (v0.2.10) | An outline over `max_tokens` drops docstrings and stubs first, then lists the cut definitions with their line numbers. |
 | Recall size (v0.2.9) | `memory_recall` counts its whole JSON result against `token_budget`; empty fields are left out; the smallest budget is 100. |

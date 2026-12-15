@@ -23,6 +23,10 @@ MAX_EXPAND_MAX_TOKENS = 8000
 # Cap for raw_context after a deduplicated checkpoint merges new notes in (newest text kept).
 MAX_MERGED_RAW_CONTEXT_TOKENS = MAX_EXPAND_MAX_TOKENS
 DEFAULT_COMPACT_MAX_TOKENS = 600
+# A compacted result that saves less than either of these is replaced by the whole input.
+COMPACT_MIN_SAVING = 0.2
+COMPACT_MIN_SAVING_TOKENS = 25
+COMPACT_STATS_MIN_TOKENS = 300  # smaller inputs are sent without statistics (about 45 tokens)
 # A file with no recognizable declarations (e.g. a minified bundle) is "outlined" as its own text;
 # above this size only the start is kept, behind a note, so the cache doesn't store huge blobs.
 GENERIC_FALLBACK_MAX_TOKENS = MAX_EXPAND_MAX_TOKENS

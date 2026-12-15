@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
+from typing import Any
 
 _WORD_OR_SYMBOL_RE = re.compile(r"[A-Za-z0-9_]+|[^\sA-Za-z0-9_]")
 
@@ -21,6 +23,11 @@ def estimate_tokens(text: str | None) -> int:
     piece_est = sum(1 if len(p) <= 4 else math.ceil(len(p) / 4.2) for p in pieces)
     # Blend character and structural estimates so dense code isn't undercounted.
     return max(1, math.ceil((char_est * 0.45) + (piece_est * 0.55)))
+
+
+def estimate_result_tokens(payload: dict[str, Any]) -> int:
+    """Tokens of a whole tool result: the MCP SDK sends a dict as JSON indented by 2."""
+    return estimate_tokens(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
 def truncate_to_tokens(text: str, max_tokens: int, suffix: str = "...") -> tuple[str, bool]:

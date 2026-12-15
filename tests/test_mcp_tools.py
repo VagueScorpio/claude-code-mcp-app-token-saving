@@ -52,7 +52,7 @@ def test_four_tool_progressive_disclosure_workflow(temp_config, embedder, sample
         cwd=str(sample_repo),
     )
     assert compacted["kind"] == "code"
-    assert compacted["language"] == "python"
+    assert "language" not in compacted  # statistics are left out for small files
     assert "def verify_token(" in compacted["content"]
     assert "saved_memory_id" in compacted
 
@@ -138,3 +138,42 @@ def test_whole_recall_result_stays_within_token_budget(
         counts.append(len(res["memories"]))
     assert counts == sorted(counts) and counts[0] == 1
     assert res["truncated_by_budget"] is False and counts[-1] > 5  # 2000 holds every match
+
+
+def test_small_files_cost_little_more_than_reading_them(
+    temp_config, embedder, sample_repo: Path
+) -> None:
+    import pydantic_core
+
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    def sent(res: dict) -> int:
+        return estimate_tokens(pydantic_core.to_json(res, fallback=str, indent=2).decode())
+
+    _mcp, service = create_server(config=temp_config, embedder=embedder)
+
+    def compact(name: str, text: str, **kwargs) -> dict:
+        (sample_repo / name).write_text(text, encoding="utf-8")
+        return service.compact_artifact(file_path=name, cwd=str(sample_repo), **kwargs)
+
+    # An outline would not be cheaper: the whole file comes back, and says so.
+    tiny = 'LIMIT = 5\n\n\ndef limit() -> int:\n    """The limit."""\n    return LIMIT\n'
+    res = compact("tiny.py", tiny)
+    assert res == {"kind": "code", "complete": True, "content": tiny}
+    assert sent(res) <= estimate_tokens(tiny) + 45
+    assert compact("empty.py", "") == {"kind": "code", "complete": True, "content": ""}
+
+    # A small file with long bodies is still outlined, without the statistics.
+    body = "".join(f"    total = total * {i} + len(name)\n" for i in range(18))
+    small = f"def mix(total: int, name: str) -> int:\n{body}    return total\n"
+    assert 150 < estimate_tokens(small) < 300
+    res = compact("small.py", small)
+    assert set(res) == {"kind", "content"}
+    assert "def mix(total: int, name: str) -> int:" in res["content"] and "* 7" not in res["content"]
+    assert sent(res) < estimate_tokens(small) / 2
+
+    # Larger files keep the statistics, and max_tokens still holds for a file that is all outline.
+    big = compact("big.py", small * 4)
+    assert big["language"] == "python" and big["original_tokens"] > 300 and "complete" not in big
+    names = "".join(f"NAME_{i} = {i}\n" for i in range(40))
+    assert "complete" not in compact("names.py", names, max_tokens=50)

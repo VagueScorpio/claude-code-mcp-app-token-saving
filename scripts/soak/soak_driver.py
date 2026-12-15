@@ -588,9 +588,12 @@ class Soak:
             lang = detect_code_language(rel, source)
             full = skeletonize_code(source, file_path=rel, language=lang)[0]
             self.bump("outlines_verified")
-            if data["cache_hit"]:
+            if data.get("cache_hit"):
                 self.bump("outlines_verified_from_cache")
-            if data["content"] != fit_outline(full, source, args["max_tokens"]):
+            if data.get("complete"):
+                self.bump("sent_whole")
+            want = source if data.get("complete") else fit_outline(full, source, args["max_tokens"])
+            if data["content"] != want:
                 self.fail("staleness", f"outline of {rel} is not the outline of the current file", num)
         if estimate_tokens(data["content"]) > args["max_tokens"]:
             self.fail("budgets", f"content of {rel} over max_tokens {args['max_tokens']}", num)

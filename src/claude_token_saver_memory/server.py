@@ -15,6 +15,9 @@ from mcp.server.fastmcp import FastMCP
 
 from claude_token_saver_memory.compaction.router import compact_artifact_content
 from claude_token_saver_memory.config import (
+    COMPACT_MIN_SAVING,
+    COMPACT_MIN_SAVING_TOKENS,
+    COMPACT_STATS_MIN_TOKENS,
     DEFAULT_COMPACT_MAX_TOKENS,
     DEFAULT_EXPAND_MAX_TOKENS,
     DEFAULT_RECALL_BUDGET,
@@ -31,6 +34,7 @@ from claude_token_saver_memory.embeddings.provider import (
 )
 from claude_token_saver_memory.files import normalize_rel_path, resolve_project_path
 from claude_token_saver_memory.project import ProjectContext, detect_project_context
+from claude_token_saver_memory.tokens import estimate_result_tokens
 
 CategoryLiteral = Literal["decision", "bugfix", "architecture", "task_state", "file_summary"]
 ArtifactKindLiteral = Literal["auto", "code", "log", "diff"]
@@ -246,15 +250,23 @@ class MemoryService:
             store=store,
         )
 
-        payload: dict[str, Any] = {
-            "kind": res.kind,
-            "language": res.language,
-            "original_tokens": res.original_tokens,
-            "compacted_tokens": res.compacted_tokens,
-            "savings_pct": res.savings_pct,
-            "cache_hit": res.cache_hit,
-            "content": res.compacted_content,
-        }
+        payload: dict[str, Any] = {"kind": res.kind}
+        if res.original_tokens >= COMPACT_STATS_MIN_TOKENS:
+            payload |= {
+                "language": res.language,
+                "original_tokens": res.original_tokens,
+                "compacted_tokens": res.compacted_tokens,
+                "savings_pct": res.savings_pct,
+                "cache_hit": res.cache_hit,
+            }
+        payload["content"] = res.compacted_content
+        if res.original_tokens <= max_tokens:
+            # When compacting saves little, send the input itself: nobody has to read it again.
+            whole = {"kind": res.kind, "complete": True, "content": source_text}
+            cost = estimate_result_tokens(whole)
+            needed = max(COMPACT_MIN_SAVING * cost, COMPACT_MIN_SAVING_TOKENS)
+            if cost - estimate_result_tokens(payload) < needed:
+                payload = whole
 
         if save_summary and res.compacted_content:
             label = hint_path or res.kind

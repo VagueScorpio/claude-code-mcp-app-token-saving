@@ -103,7 +103,7 @@ def test_tools_answer_over_real_stdio(sample_repo: Path, tmp_path: Path) -> None
     assert saved["branch"] == "stdio-test"  # git ran, and did not time out on the stdin pipe
     assert found["memories"][0]["id"] == saved["id"]
     assert "→" in found["memories"][0]["summary"]  # the pipe is still read as UTF-8
-    assert outline["language"] == "python"
+    assert outline["kind"] == "code"
     assert broken["content"] == "cut \ufffd here, whole 🎉"
     assert typed["content"] == f"regex {BACKSLASH}ud83d stays"
 

@@ -39,7 +39,12 @@ from claude_token_saver_memory.files import (
     fit_staleness_flags,
     format_staleness_flags,
 )
-from claude_token_saver_memory.tokens import estimate_tokens, keep_last_tokens, truncate_to_tokens
+from claude_token_saver_memory.tokens import (
+    estimate_result_tokens,
+    estimate_tokens,
+    keep_last_tokens,
+    truncate_to_tokens,
+)
 
 if TYPE_CHECKING:  # numpy loads lazily so hooks (no embeddings) start fast
     import numpy as np
@@ -147,11 +152,6 @@ def _recall_payload(
         "truncated_by_budget": truncated,
         "memories": memories,
     }
-
-
-def _payload_tokens(payload: dict[str, Any]) -> int:
-    # The MCP SDK sends a dict result as JSON indented by 2; json.dumps gives the same text.
-    return estimate_tokens(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
 @dataclass
@@ -500,7 +500,7 @@ class MemoryStore:
                 mode = "fts5" if query_vec is None else "hybrid"
                 return RecallResult(
                     items=[],
-                    tokens_used=_payload_tokens(_recall_payload(branch, mode, 0, budget, False, [])),
+                    tokens_used=estimate_result_tokens(_recall_payload(branch, mode, 0, budget, False, [])),
                     token_budget=budget,
                     search_mode=mode,
                     branch=branch,
@@ -622,7 +622,7 @@ class MemoryStore:
             # 4) Greedy token-budget packing + live file hash staleness check. The cost is the
             # whole tool result as sent, with tokens_used at its largest value (the budget).
             def cost(packed: list[MemoryItem]) -> int:
-                return _payload_tokens(
+                return estimate_result_tokens(
                     _recall_payload(branch, search_mode, budget, budget, False, packed)
                 )
 

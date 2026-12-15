@@ -163,7 +163,7 @@ raising.
 | `memory_recall` | `query`, `token_budget=500` (clamped 100..2000), `category?`, `branch?` | Hybrid search (section 8). Greedy-pack results so the whole JSON result (indented by 2, as the SDK sends it) fits the budget; a result that cannot fit
 even without flags is skipped before its files are hashed. Always return at least one result: flags shortened to a count, then the summary cut. Returns `branch`, `search_mode` (hybrid / fts5 / vector / recent), `tokens_used` (size of the whole result), `token_budget`, `truncated_by_budget`, and per memory: id, category, summary, plus `branch` if it differs, `stale` flags if any, `expandable: true` if raw_context exists. Bumps access_count and logs a progressive-disclosure metric. |
 | `memory_expand` | `memory_id`, `max_tokens=1500` (clamped 50..8000) | Return raw_context truncated to budget plus live per-file status (fresh / stale / missing / unhashed). Scoped to the current project_hash and active rows. |
-| `compact_artifact` | `content?` or `file_path?`, `kind=auto|code|log|diff`, `max_tokens=600`, `save_summary=false` | Compact via section 9. File reads are confined to allowed roots and capped at 5 MiB. Returns kind, language, original/compacted tokens, savings_pct, cache_hit, content. With `save_summary`, also store a `file_summary` memory and return its id. Errors come back as `{"error": ...}`. |
+| `compact_artifact` | `content?` or `file_path?`, `kind=auto|code|log|diff`, `max_tokens=600`, `save_summary=false` | Compact via section 9. File reads are confined to allowed roots and capped at 5 MiB. Returns kind, language, original/compacted tokens, savings_pct, cache_hit, content. Inputs under 300 tokens get only kind and content. If compacting saves less than 20% or 25 tokens, the whole input is returned with `complete: true`. With `save_summary`, also store a `file_summary` memory and return its id. Errors come back as `{"error": ...}`. |
 
 ## 8. Search and ranking (memory_recall)
 
@@ -323,7 +323,7 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 163 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 164 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases

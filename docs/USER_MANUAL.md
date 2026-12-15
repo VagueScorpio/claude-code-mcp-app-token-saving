@@ -332,7 +332,7 @@ Exposed as the MCP tool `compact_artifact`.
 | `cwd` | No | string \| null | `null` | Must be inside the allowed workspace root(s); `file_path` must be too. |
 
 ### Expected Result & Output
-Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `savings_pct`, `cache_hit`, `content`, and optional `saved_memory_id`. Logs savings to `token_metrics`.
+Returns JSON with `kind`, `language`, `original_tokens`, `compacted_tokens`, `savings_pct`, `cache_hit`, `content`, and optional `saved_memory_id`. Inputs under 300 tokens get only `kind` and `content`, because the statistics would cost more than they tell. If compacting would save less than 20% (or 25 tokens), `content` is the whole input and `complete: true` says so. Logs savings to `token_metrics`.
 
 ### Errors and Restrictions
 - Providing neither `content` nor `file_path` returns `{"error": "Provide either 'content' or 'file_path'."}`.
@@ -666,7 +666,7 @@ An active memory in the same `(project_hash, branch, category)` already had iden
 # Documentation Audit
 
 ## Documentation Coverage
-This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.11`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
+This manual documents the entire user-facing surface of `claude-token-saver-memory` `0.2.12`: all 6 CLI subcommands (`serve`, `hook`, `install`, `status`, `prune`, `doctor`) and their options, all 4 MCP tools (`memory_checkpoint`, `memory_recall`, `memory_expand`, `compact_artifact`) and their schemas, all 5 environment variables, SQLite storage/permissions/backups, security boundaries, troubleshooting procedures, 5 practical tutorials, 2 end-to-end workflows, quick reference, and glossary.
 
 ## Verified Functionality
 - Originally verified against `0.1.2` by running the CLI (`--version`, `--help`, subcommand `--help`, `doctor`, `status`) and inspecting live `FastMCP._tool_manager._tools` schemas. Later additions (v0.2.0–v0.2.6: `cwd` confinement, TypeScript/JavaScript outlines, `prune` and `prune --all`, schema migrations, the v0.2.3 audit fixes) are verified by the automated test suite (126 tests) plus `ruff check src tests` (clean).
