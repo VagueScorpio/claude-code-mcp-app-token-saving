@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import sqlite3
@@ -35,7 +36,7 @@ from claude_token_saver_memory.embeddings.provider import (
     FastEmbedProvider,
     NullEmbeddingProvider,
 )
-from claude_token_saver_memory.files import normalize_rel_path, resolve_project_path
+from claude_token_saver_memory.files import normalize_rel_path, read_text_file, resolve_project_path
 from claude_token_saver_memory.project import ProjectContext, detect_project_context
 from claude_token_saver_memory.tokens import estimate_result_tokens
 
@@ -75,7 +76,9 @@ class MemoryService:
         elif self.config.disable_embeddings:
             self.embedder = NullEmbeddingProvider()
         else:
-            self.embedder = FastEmbedProvider(model_name=self.config.embed_model)
+            self.embedder = FastEmbedProvider(
+                model_name=self.config.embed_model, cache_dir=self.config.models_dir
+            )
 
     def _allowed_roots_for(self, ctx_root: Path) -> tuple[Path, ...]:
         if self.config.allowed_roots is not None:
@@ -87,6 +90,25 @@ class MemoryService:
     def _is_path_allowed(self, target: Path, allowed_roots: tuple[Path, ...]) -> bool:
         resolved = target.resolve()
         return any(resolved.is_relative_to(root) for root in allowed_roots)
+
+    def _locate(
+        self, file_path: str, cwd: str | None, root: Path, allowed_roots: tuple[Path, ...]
+    ) -> Path:
+        """Find the file: relative to cwd, then to the project root; an absolute path may also be
+        in another allowed root. Raises ValueError for anything outside."""
+        if not Path(file_path).anchor:
+            if cwd:
+                start = Path(cwd).expanduser().resolve()
+                nearby = (start.parent if start.is_file() else start) / file_path.replace("\\", "/")
+                with contextlib.suppress(ValueError):
+                    found = resolve_project_path(str(nearby), root)
+                    if found.is_file():
+                        return found
+        else:
+            for other in allowed_roots:
+                with contextlib.suppress(ValueError):
+                    return resolve_project_path(file_path, other)
+        return resolve_project_path(file_path, root)
 
     def _context_and_store(self, cwd: str | None) -> tuple[ProjectContext, MemoryStore]:
         """Resolve the project for cwd; raise ValueError if cwd is invalid or outside allowed roots.
@@ -221,8 +243,9 @@ class MemoryService:
             if not file_path:
                 return {"error": "Provide either 'content' or 'file_path'."}
             allowed_roots = self._allowed_roots_for(ctx.root)
-            resolved = resolve_project_path(file_path, ctx.root)
-            rel_path = normalize_rel_path(str(resolved), ctx.root)
+            resolved = self._locate(file_path, cwd, ctx.root, allowed_roots)
+            if resolved.is_relative_to(ctx.root.resolve()):
+                rel_path = normalize_rel_path(str(resolved), ctx.root)
             if not self._is_path_allowed(resolved, allowed_roots):
                 return {
                     "error": f"Path '{file_path}' resolves outside allowed workspace root(s)."
@@ -237,7 +260,7 @@ class MemoryService:
                         f"compaction limit ({file_size} bytes)."
                     )
                 }
-            source_text = resolved.read_text(encoding="utf-8", errors="replace")
+            source_text = read_text_file(resolved)
         elif file_path:
             try:
                 rel_path = normalize_rel_path(file_path, ctx.root)
@@ -367,7 +390,12 @@ def run_stdio_server(config: Config | None = None) -> None:
     )
     cfg = config or Config.from_env()
     if cfg.allowed_roots is None:
-        cfg = replace(cfg, allowed_roots=(detect_project_context(None).root.resolve(),))
+        try:
+            root = detect_project_context(None).root
+        except TimeoutError as exc:
+            logging.getLogger(__name__).warning("%s Using the current folder as the root.", exc)
+            root = Path.cwd()
+        cfg = replace(cfg, allowed_roots=(root.resolve(),))
     mcp, _ = create_server(config=cfg)
     prepare_stdin_for_serve()
     anyio.run(_serve_stdio, mcp)

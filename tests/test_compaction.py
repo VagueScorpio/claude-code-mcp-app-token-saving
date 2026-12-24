@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import re
+import time
 from pathlib import Path
 
 import pytest
@@ -636,3 +638,89 @@ def test_default_size_of_logs_and_diffs_stays_600() -> None:
     for content, kind in ((diff, "diff"), (log, "log")):
         out = compact_artifact_content(content=content, kind=kind).compacted_content
         assert 0 < estimate_tokens(out) <= 600
+
+
+CSHARP = """using System;
+using static System.Math;
+using Alias = System.Text.StringBuilder;
+
+namespace Demo.App
+{
+    internal static class Helpers
+    {
+        private const int Limit = 5;
+        private readonly List<int> _items = new List<int>();
+        public string Name { get; set; }
+        public int Total => _items.Count;
+        public override string ToString()
+        {
+            using (var form = new Form())
+            using var file = File.Open(path);
+            return Build(form);
+        }
+        public static async Task<Dictionary<string, int?>> LoadAsync<T>(T item)
+        {
+            await Run();
+        }
+    }
+    public sealed partial class Card : Panel
+    {
+        public Card(int size)
+        {
+            throw new InvalidOperationException("x");
+        }
+        protected internal virtual byte[] Data(int n) => null;
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr window, int message);
+    }
+}
+"""
+
+
+def test_basic_outline_keeps_csharp_definitions_and_skips_statements() -> None:
+    out = compact_artifact_content(content=CSHARP, file_path="Card.cs", kind="code").compacted_content
+    for kept in (
+        "using System;", "using static System.Math;", "using Alias =", "namespace Demo.App",
+        "static class Helpers", "string Name {", "int Total =>", "ToString()", "LoadAsync<T>(",
+        "partial class Card", "public Card(int size)", "byte[] Data(", "extern IntPtr SendMessage(",
+    ):
+        assert kept in out, kept
+    for skipped in ("using (var", "using var file", "Limit", "_items = new", "throw new", "await", "return"):
+        assert skipped not in out, skipped
+
+
+def test_basic_outline_modifiers_in_other_languages() -> None:
+    cases = {
+        "a.rs": ["pub(crate) fn a() {", "pub const fn b() {", 'pub unsafe extern "C" fn c() {'],
+        "a.gd": ["class_name Pack", "signal done(ok)", "static func make() -> Pack:"],
+        "A.java": ["public final class A {", "protected static final List<String> names() {"],
+        "a.ps1": ["function Open-Panel {"],
+    }
+    for name, lines in cases.items():
+        source = "\n".join(f"{line}\n    x = 1" for line in lines)
+        out = compact_artifact_content(content=source, file_path=name, kind="code").compacted_content
+        for line in lines:
+            assert line in out, (name, line)
+        assert "x = 1" not in out
+
+
+def test_cut_csharp_outline_lists_every_method_with_its_line() -> None:
+    methods = "".join(
+        f"        private static void Method{i}(string first, string second, string third)\n"
+        "        {\n            Work(first, second, third);\n        }\n"
+        for i in range(80)
+    )
+    source = f"namespace Demo\n{{\n    internal static class Big\n    {{\n{methods}    }}\n}}\n"
+    out = compact_artifact_content(content=source, file_path="Big.cs", kind="code").compacted_content
+    assert "more definitions" in out
+    for i in range(80):
+        assert re.search(rf"\bMethod{i}\b", out), i
+    line = source[: source.index("Method79(")].count("\n") + 1
+    assert f"Method79:{line}" in out
+
+
+def test_basic_outline_is_fast_on_very_long_lines() -> None:
+    source = "public static " + "a b, " * 40_000 + "\n" + "private " * 20_000
+    start = time.perf_counter()
+    compact_artifact_content(content=source, file_path="Long.cs", kind="code")
+    assert time.perf_counter() - start < 5

@@ -89,6 +89,25 @@ def test_later_reads_of_an_outlined_file_are_charged_up_to_its_size(tmp_path: Pa
     assert build_savings_report(tmp_path).total.follow_up_tokens == 1000
 
 
+def test_shell_views_of_an_outlined_file_are_charged(tmp_path: Path) -> None:
+    body = "value = compute(1)\n" * 40
+    size = estimate_tokens(body)
+    outline = _call("t1", PREFIX + "compact_artifact", {"file_path": "src/a.rs"}, _outline(9000))
+
+    def charged(command: str, tool: str = "Bash") -> int:
+        _write(tmp_path / "s1.jsonl", [*outline, *_call("b1", tool, {"command": command}, body)])
+        return build_savings_report(tmp_path).total.follow_up_tokens
+
+    assert charged("sed -n 1,40p src/a.rs") == size
+    assert charged("cd /work/app/src && cat a.rs") == size
+    assert charged('cat "/work/app/src/a.rs" | head -40') == size
+    assert charged("Get-Content src/a.rs", "PowerShell") == size
+    assert charged("cat src/a.rs src/b.rs") == size // 2  # files share a command's output
+    assert charged("cat src/data.rs") == 0  # only the end of the name is the same
+    assert charged("cargo test") == 0
+    assert charged("rm src/a.rs") == 0
+
+
 def test_a_file_outlined_twice_is_credited_once(tmp_path: Path) -> None:
     args = {"file_path": "src/a.py"}
     _write(tmp_path / "s1.jsonl", [

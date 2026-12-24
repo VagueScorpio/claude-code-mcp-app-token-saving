@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import re
 import sqlite3
+import unicodedata
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -49,11 +51,14 @@ from claude_token_saver_memory.tokens import (
 if TYPE_CHECKING:  # numpy loads lazily so hooks (no embeddings) start fast
     import numpy as np
 
+logger = logging.getLogger(__name__)
+
 VALID_CATEGORIES = ("decision", "bugfix", "architecture", "task_state", "file_summary")
 
-_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+_FTS_TOKEN_RE = re.compile(r"\w+")
 _BOOTSTRAP_TAG_RE = re.compile(r"</?session-bootstrap\b", re.IGNORECASE)
 _RRF_K = 60.0
+OPTIONAL_WRITE_WAIT_MS = 250
 RAW_CONTEXT_SEPARATOR = "\n\n---\n"  # between notes merged into one raw_context
 
 
@@ -64,14 +69,14 @@ def _sanitize_bootstrap_text(text: str) -> str:
 
 def build_fts_query(query: str) -> str:
     """Convert arbitrary user/code query text into a safe FTS5 MATCH expression."""
-    tokens = _FTS_TOKEN_RE.findall(query)
+    tokens = _FTS_TOKEN_RE.findall(unicodedata.normalize("NFC", query))
     if not tokens:
         return ""
     deduped: list[str] = []
     seen: set[str] = set()
     for tok in tokens:
         low = tok.lower()
-        if len(low) == 1 and low not in {"c", "r"}:
+        if len(low) == 1 and low.isascii() and low not in {"c", "r"}:
             continue
         if low not in seen:
             seen.add(low)
@@ -189,6 +194,19 @@ def _write_tx(conn: sqlite3.Connection) -> Iterator[None]:
             with suppress(sqlite3.Error):
                 conn.execute("ROLLBACK")
         raise
+
+
+def _write_if_free(conn: sqlite3.Connection, write: Callable[[], object]) -> None:
+    """Write counters, statistics or cache rows, unless the database is busy or read-only.
+
+    The answer is ready by then: waiting long for these, or failing over them, would lose it.
+    """
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {OPTIONAL_WRITE_WAIT_MS}")
+        with _write_tx(conn):
+            write()
+    except sqlite3.OperationalError as exc:
+        logger.warning("Statistics not saved: %s", exc)
 
 
 @dataclass
@@ -691,19 +709,20 @@ class MemoryStore:
                 for rr in raw_rows:
                     raw_tokens_avoided += estimate_tokens(str(rr["raw_context"]))
 
-                with _write_tx(conn):
+                def count_use() -> None:
                     conn.execute(
                         f"UPDATE memories SET access_count = access_count + 1 WHERE id IN ({placeholders})",
                         accessed_ids,
                     )
                     if raw_tokens_avoided > 0:
-                        conn.execute(
-                            """
-                            INSERT INTO token_metrics (event_type, original_tokens, returned_tokens)
-                            VALUES ('recall_progressive_disclosure', ?, ?)
-                            """,
-                            (tokens_used + raw_tokens_avoided, tokens_used),
+                        self._insert_metric(
+                            conn,
+                            "recall_progressive_disclosure",
+                            tokens_used + raw_tokens_avoided,
+                            tokens_used,
                         )
+
+                _write_if_free(conn, count_use)
 
             return RecallResult(
                 items=items,
@@ -742,11 +761,13 @@ class MemoryStore:
             file_refs = _parse_file_refs(row["file_refs"])
             statuses = check_file_refs_staleness(file_refs, project_root)
 
-            with _write_tx(conn):
-                conn.execute(
+            _write_if_free(
+                conn,
+                lambda: conn.execute(
                     "UPDATE memories SET access_count = access_count + 1 WHERE id = ?",
                     (memory_id,),
-                )
+                ),
+            )
 
             return ExpandResult(
                 id=str(row["id"]),
@@ -832,7 +853,6 @@ class MemoryStore:
         for row in recent_rows:
             statuses = check_file_refs_staleness(_parse_file_refs(row["file_refs"]), project_root)
             flags = [_sanitize_bootstrap_text(f) for f in format_staleness_flags(statuses)]
-            stale_warnings.extend(flags)
             tag = f" {' '.join(flags)}" if flags else ""
             safe_summary = _sanitize_bootstrap_text(str(row["summary"]))
             entry = f"- [{row['category']}|{row['id']}] {safe_summary}{tag}"
@@ -840,6 +860,8 @@ class MemoryStore:
             if cost <= remaining:
                 decision_lines.append(entry)
                 remaining -= cost
+            else:
+                stale_warnings.extend(flags)  # the line that would have shown them is left out
 
         if decision_lines:
             lines.append("Recent Memory:")
@@ -891,36 +913,40 @@ class MemoryStore:
     ) -> None:
         """Cache one outline. `metric` (event_type, original, returned) is recorded with it, in
         the same write transaction, which saves opening a second connection."""
-        with self._connect(write=True) as (conn, _):
-            conn.execute(
-                """
-                INSERT INTO artifact_cache (
-                    file_hash, file_path, language, compacted_content,
-                    original_tokens, compacted_tokens
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(file_hash) DO UPDATE SET
-                    file_path = excluded.file_path,
-                    compacted_content = excluded.compacted_content,
-                    original_tokens = excluded.original_tokens,
-                    compacted_tokens = excluded.compacted_tokens,
-                    created_at = CURRENT_TIMESTAMP
-                """,
-                (
-                    file_hash,
-                    file_path,
-                    language,
-                    compacted_content,
-                    original_tokens,
-                    compacted_tokens,
-                ),
+        with self._connect() as (conn, _):
+            row = (
+                file_hash, file_path, language, compacted_content, original_tokens, compacted_tokens,
             )
-            if metric is not None:
-                self._insert_metric(conn, *metric)
+            _write_if_free(conn, lambda: self._insert_artifact(conn, metric, row))
+
+    def _insert_artifact(
+        self, conn: sqlite3.Connection, metric: tuple[str, int, int] | None, row: tuple[Any, ...]
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO artifact_cache (
+                file_hash, file_path, language, compacted_content,
+                original_tokens, compacted_tokens
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(file_hash) DO UPDATE SET
+                file_path = excluded.file_path,
+                compacted_content = excluded.compacted_content,
+                original_tokens = excluded.original_tokens,
+                compacted_tokens = excluded.compacted_tokens,
+                created_at = CURRENT_TIMESTAMP
+            """,
+            row,
+        )
+        if metric is not None:
+            self._insert_metric(conn, *metric)
 
     def record_metric(self, event_type: str, original_tokens: int, returned_tokens: int) -> None:
-        with self._connect(write=True) as (conn, _):
-            self._insert_metric(conn, event_type, original_tokens, returned_tokens)
+        with self._connect() as (conn, _):
+            _write_if_free(
+                conn,
+                lambda: self._insert_metric(conn, event_type, original_tokens, returned_tokens),
+            )
 
     @staticmethod
     def _insert_metric(

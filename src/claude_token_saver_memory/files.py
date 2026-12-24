@@ -64,6 +64,14 @@ def compute_bytes_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def read_text_file(path: Path) -> str:
+    """Read text as UTF-8, or as UTF-16 if it starts with that mark (Windows PowerShell 5's `>`)."""
+    data = path.read_bytes()
+    is_utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    text = data.decode("utf-16" if is_utf16 else "utf-8-sig", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _hash_stream_raw(fh: Any) -> str:
     hasher = hashlib.sha256()
     while chunk := fh.read(_HASH_CHUNK_BYTES):
@@ -167,9 +175,9 @@ def check_file_refs_staleness(
         except ValueError:
             continue
         current = compute_file_sha256(resolved)
-        if current is None:
+        if current is None and not os.path.isfile(resolved):
             status = "missing"
-        elif not stored:
+        elif current is None or not stored:  # too large or unreadable, now or when it was saved
             status = "unhashed"
         else:
             status = "stale" if current != stored else "fresh"

@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from claude_token_saver_memory.compaction.ast_python import (
     MAX_AST_DEPTH,
+    outline_with_errors,
     register_skeletonizer,
     skeletonize_generic,
 )
@@ -269,6 +270,8 @@ def _skeletonize(content: str, variant: str) -> str:
     tree = Parser(_get_language(variant)).parse(source)  # type: ignore[arg-type]
     fmt = _Formatter(source)
     out = fmt.block(list(tree.root_node.named_children), "", 0)
+    if tree.root_node.has_error:
+        return outline_with_errors("\n".join(out), content)
     return "\n".join(out) if out else skeletonize_generic(content)
 
 

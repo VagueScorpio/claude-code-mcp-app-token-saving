@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from claude_token_saver_memory.compaction.ast_python import TYPED_MEMBER_RE
 from claude_token_saver_memory.config import (
     COMPACT_OUTLINE_MAX_TOKENS,
     COMPACT_OUTLINE_SIGNATURE_TOKENS,
@@ -16,7 +17,14 @@ from claude_token_saver_memory.config import (
 from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
 _KEYWORD_DEF_RE = re.compile(
-    r"\b(?:def|class|function|interface|enum|type|struct|trait|fn|func)\s+([A-Za-z_$][\w$]*)"
+    r"^\s*(?:(?:\[[^\]]*\]|@[\w.]+(?:\([^)]*\))?)\s*)*"  # attributes, decorators
+    r"(?:(?:pub(?:\([^)]*\))?|public|private|protected|internal|static|sealed|abstract|partial|"
+    r"virtual|override|readonly|final|async|unsafe|extern(?:\s+\"\w+\")?|const|new|export|default|"
+    r"declare|data|open|inner|inline|annotation|value|file|ref|typedef|template\s*<[^>]*>)\s+)*"
+    r"(?:(?:def|class|function|interface|enum|type|struct|trait|fn|func|record|class_name|signal)\s+)+"
+    r"(?:(?<=func )\([^)]*\)\s*)?"  # Go: func (r *Repo) Save
+    r"(?!(?:is|in|or|and|not|for|from|import|as|of|if)\b)"
+    r"([A-Za-z_$][\w$]*(?:-[\w$]+)*)"  # PowerShell: Verb-Noun
 )
 _MEMBER_RE = re.compile(
     r"^\s*(?:(?:public|private|protected|static|async|readonly|abstract|override|get|set|"
@@ -34,12 +42,15 @@ _PY_DOC_RE = re.compile(r"^\s*[rRbBuU]?(\"\"\"|''')")
 def _def_name(line: str) -> str | None:
     """Name defined on an outline or source line, if any."""
     text = _LINE_NO_RE.sub("", line)
-    found = _KEYWORD_DEF_RE.search(text)
+    found = _KEYWORD_DEF_RE.match(text)
     if found:
         return found.group(1)
     member = _MEMBER_RE.match(text)
     if member and member.group(1) not in _NOT_NAMES and text.rstrip().endswith(("{ ... }", ":")):
         return member.group(1)
+    typed = TYPED_MEMBER_RE.match(text)
+    if typed:
+        return typed.group("method") or typed.group("property")
     return None
 
 
@@ -47,7 +58,7 @@ def _dense_lines(outline: str) -> list[str]:
     """Outline lines without docstrings, JSDoc blocks and `...` stubs."""
     kept: list[str] = []
     closing: str | None = None
-    for line in outline.splitlines():
+    for line in outline.split("\n"):
         if closing is not None:
             if closing in line:
                 closing = None

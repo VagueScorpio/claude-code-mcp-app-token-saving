@@ -419,3 +419,11 @@ def test_installed_hook_command_runs_in_windows_shells(
         out = sp.run([str(bash), "-c", command], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "ran hook session-start"
+
+
+def test_claude_md_guidance_says_when_to_outline_and_stays_short() -> None:
+    from claude_token_saver_memory.hooks.installer import CLAUDE_MD_SNIPPET
+    from claude_token_saver_memory.tokens import estimate_tokens
+
+    assert "in any language" in CLAUDE_MD_SNIPPET and "300 lines" in CLAUDE_MD_SNIPPET
+    assert estimate_tokens(CLAUDE_MD_SNIPPET) <= 300  # it is loaded in every session

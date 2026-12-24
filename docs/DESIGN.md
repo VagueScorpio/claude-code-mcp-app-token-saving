@@ -68,7 +68,7 @@ CREATE VIRTUAL TABLE memories_fts USING fts5(
 );
 
 -- Supporting tables: memory_embeddings (BLOB + dim + model + optional vec0 memories_vec),
--- artifact_cache (language:sha256 AST skeletons), and token_metrics (savings telemetry).
+-- artifact_cache (language:v<format>:sha256 AST skeletons), and token_metrics (savings telemetry).
 ```
 
 ---

@@ -30,11 +30,27 @@ def _get_python_language() -> object:
         _PYTHON_LANGUAGE = Language(tspython.language())
     return _PYTHON_LANGUAGE
 
+_MODIFIERS = (
+    r"(?:(?:pub(?:\([^)]*\))?|public|private|protected|internal|static|sealed|abstract|partial|"
+    r"virtual|override|readonly|final|async|unsafe|extern(?:\s+\"\w+\")?|const|new)\s+)"
+)
+# A C#, Java or C++ member that starts with a modifier: a method, a constructor, or a property
+# (`Name {`, `Name =>`, or the name alone when the brace is on the next line). Fields are left out.
+TYPED_MEMBER_RE = re.compile(
+    r"^\s*(?=(?:public|private|protected|internal|static|override|virtual|abstract|sealed|final)\s)"
+    + _MODIFIERS
+    + r"+(?:(?:[\w<>\[\],.?\s]{1,200}?[\s>\]?])?(?P<method>\w+)(?:<[^<>()]*>)?\s*\("
+    r"|[\w<>\[\],.?\s]{1,200}?[\s>\]?](?P<property>\w+)\s*(?:\{|=>|$))"
+)
 _GENERIC_DECL_RE = re.compile(
     r"^\s*(?:"
-    r"import\b|from\b|export\b|package\b|using\b|include\b|#include\b|"
-    r"(?:pub\s+)?(?:async\s+)?(?:def|class|interface|type|struct|enum|trait|func|function|fn|impl)\b|"
-    r"(?:public|private|protected|internal)\s+(?:static\s+)?(?:async\s+)?[\w<>\[\],\s]+\s+\w+\s*\("
+    r"import\b|from\b|export\b|package\b|include\b|#include\b|"
+    # An import, not C#'s `using (...)` or `using var x = ...` statement.
+    r"using\s+(?:(?:static|namespace)\s+)?[\w.:]+\s*(?:=[^;(]*)?;|"
+    + _MODIFIERS
+    + r"*(?:def|class|interface|type|struct|enum|trait|func|function|fn|impl)\b|"
+    + _MODIFIERS
+    + r"*(?:record|namespace|class_name|signal)\s+\w"
     r")"
 )
 
@@ -309,6 +325,8 @@ def skeletonize_python(content: str) -> str:
         else:
             out.extend(_format_stmt(source_bytes, child, ""))
 
+    if root.has_error:
+        return outline_with_errors("\n".join(out), content)
     if not out:
         return skeletonize_generic(content)
     return "\n".join(out)
@@ -319,11 +337,11 @@ NO_DECLARATIONS_NOTE = "[no declarations found; showing the start of the file]"
 
 def skeletonize_generic(content: str) -> str:
     """Structural outline fallback for languages without a registered Tree-sitter grammar."""
-    lines = content.replace("\r\n", "\n").splitlines()
+    lines = content.replace("\r\n", "\n").split("\n")  # as editors count lines
     kept: list[str] = []
     skipped = 0
     for idx, line in enumerate(lines, start=1):
-        if _GENERIC_DECL_RE.match(line):
+        if _GENERIC_DECL_RE.match(line) or TYPED_MEMBER_RE.match(line):
             if skipped > 0 and kept:
                 kept.append(f"  # ... ({skipped} lines omitted)")
                 skipped = 0
@@ -338,6 +356,25 @@ def skeletonize_generic(content: str) -> str:
         head, _ = truncate_to_tokens(content, GENERIC_FALLBACK_MAX_TOKENS)
         return f"{NO_DECLARATIONS_NOTE}\n{head}"
     return "\n".join(kept)
+
+
+_DECLARED_NAME_RE = re.compile(
+    r"^L\d+: .*?\b(?:def|class|function|interface|enum|type)\s+([A-Za-z_$][\w$]*)"
+)
+
+
+def outline_with_errors(outline: str, content: str) -> str:
+    """Outline for a file the parser could not fully read (often one that is being edited).
+
+    The parser drops definitions after a mistake. If the basic outline knows a name that is missing,
+    use the basic one; either way, say so.
+    """
+    basic = skeletonize_generic(content)
+    found = (_DECLARED_NAME_RE.match(line) for line in basic.split("\n"))
+    known = set(re.findall(r"[\w$]+", outline))
+    if all(match[1] in known for match in found if match) and outline:
+        return f"[syntax error in this file; definitions near it may be missing]\n{outline}"
+    return f"[syntax error in this file; basic outline]\n{basic}"
 
 
 # Register Python out of the box.

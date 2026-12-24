@@ -6,31 +6,88 @@ Entries before v0.2.0 were reconstructed from git history on 2026-12-10.
 
 TABLE OF CONTENTS
 -----------------
-1. v0.2.15 — Savings report: tokens saved minus the tools' own cost (2026-12-15)
-2. v0.2.14 — Release recipe keeps the installed label current (2026-12-15)
-3. v0.2.14 — A cancelled call can't end the server (2026-12-14)
-4. v0.2.13 — Large code files name every definition (2026-12-14)
-5. v0.2.12 — Small files cost less (2026-12-14)
-6. v0.2.11 — Large diffs name every file (2026-12-14)
-7. v0.2.10 — Large outlines say what they cut (2026-12-14)
-8. v0.2.9 — memory_recall counts its whole result (2026-12-14)
-9. v0.2.8 — Broken Unicode no longer hangs a call; recall budget; soak test (2026-12-14)
-10. v0.2.7 — Renames in diffs, plain log detection, search_mode (2026-12-14)
-11. v0.2.6 — Lost memory updates, dropped log errors, PreCompact gaps (2026-12-13)
-12. v0.2.5 — Windows server hang; PreCompact saved stale errors (2026-12-13)
-13. v0.2.4 — Deferred audit items; Windows hooks fixed (2026-12-13)
-14. v0.2.3 — Independent audit fixes (2026-12-10)
-15. v0.2.2 — prune --all; automatic releases (2026-12-10)
-16. v0.2.1 — Schema versioning and migrations (2026-12-10)
-17. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
-18. v0.2.0 — Claude Code takeover files (2026-12-10)
-19. v0.1.2 — Security hardening and documentation (2026-12-06)
-20. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
-21. v0.1.0 — Release hardening (2026-12-03)
-22. v0.1.0 — Initial implementation (2026-12-03)
+1. v0.2.16 — Independent audit v1.1 fixes (2026-12-23)
+2. v0.2.16 — Outlines for the files really used (2026-12-23)
+3. v0.2.15 — Savings report: tokens saved minus the tools' own cost (2026-12-15)
+4. v0.2.14 — Release recipe keeps the installed label current (2026-12-15)
+5. v0.2.14 — A cancelled call can't end the server (2026-12-14)
+6. v0.2.13 — Large code files name every definition (2026-12-14)
+7. v0.2.12 — Small files cost less (2026-12-14)
+8. v0.2.11 — Large diffs name every file (2026-12-14)
+9. v0.2.10 — Large outlines say what they cut (2026-12-14)
+10. v0.2.9 — memory_recall counts its whole result (2026-12-14)
+11. v0.2.8 — Broken Unicode no longer hangs a call; recall budget; soak test (2026-12-14)
+12. v0.2.7 — Renames in diffs, plain log detection, search_mode (2026-12-14)
+13. v0.2.6 — Lost memory updates, dropped log errors, PreCompact gaps (2026-12-13)
+14. v0.2.5 — Windows server hang; PreCompact saved stale errors (2026-12-13)
+15. v0.2.4 — Deferred audit items; Windows hooks fixed (2026-12-13)
+16. v0.2.3 — Independent audit fixes (2026-12-10)
+17. v0.2.2 — prune --all; automatic releases (2026-12-10)
+18. v0.2.1 — Schema versioning and migrations (2026-12-10)
+19. v0.2.0 — HANDOFF next steps: cwd confinement, TS/JS outlines, prune, CI 3.13 (2026-12-10)
+20. v0.2.0 — Claude Code takeover files (2026-12-10)
+21. v0.1.2 — Security hardening and documentation (2026-12-06)
+22. v0.1.1 — Code optimization pass F-001..F-019 (2026-12-03)
+23. v0.1.0 — Release hardening (2026-12-03)
+24. v0.1.0 — Initial implementation (2026-12-03)
 
 
-1. v0.2.15 — SAVINGS REPORT: TOKENS SAVED MINUS THE TOOLS' OWN COST (2026-12-15)
+1. v0.2.16 — INDEPENDENT AUDIT V1.1 FIXES (2026-12-23)
+------------------------------------------------------------------------
+What:
+  27 of 29 audit findings fixed, 2 deferred. 40 new tests in tests/test_audit_v1_1.py (183 -> 223).
+  - compact_artifact: a script or document that mentions pytest or FAILED is no longer folded as a
+    log. Documents and data files show their first lines, not a false outline. A file with a syntax
+    error keeps all its definitions and says so. UTF-16 and BOM files are read correctly.
+  - Logs: terminal links no longer swallow text; a long log without errors keeps its end; totals such
+    as "2 FAILED, 5 PASSED" stay.
+  - Diffs: plain diffs name every file; conflict diffs keep both sides; commit messages and mode
+    changes are shown.
+  - Install: a lost end marker in CLAUDE.md can't cost the user's text, and CLAUDE.md.bak is kept.
+    CLAUDE_CONFIG_DIR, linked files and settings.json with a BOM work.
+  - Memory: a slow git is an error, not a switch to another database. Notes saved before the first
+    commit are found after it. A busy or read-only database no longer blocks answers. Search
+    understands accents and other scripts. Files over 50 MB are no longer called missing.
+  - The embedding model is kept in <memory dir>/models, not the temp folder: one ~33 MB download after
+    upgrading. FASTEMBED_CACHE_PATH still wins.
+  - CI also runs Python 3.14. Manual, blueprint and tutorial match the code again.
+Why:
+  - An outsider read every file. v0.2.16 sends files in any language to compact_artifact, so
+    mistaking them for logs mattered most: 21 of the owner's files were affected.
+How:
+  - router.py, log_folder.py, diff_compactor.py (counts hunk lines), outline_fit.py, ast_python.py,
+    ast_typescript.py, installer.py, project.py, store.py, files.py, server.py, provider.py,
+    config.py, cli.py, savings.py, pre_compact.py. SKELETON_FORMAT 3 -> 4.
+  - Checked on real data: diff line counts equal git's in 45 of 45 commits; false names in outlines of
+    110 standard-library files went from 222 to 4.
+  - Deferred: line numbers in complete Python/TS outlines (F-026); a narrower search-index trigger
+    (F-029), because older servers that are still running would refuse the migrated database.
+
+
+2. v0.2.16 — OUTLINES FOR THE FILES REALLY USED (2026-12-23)
+------------------------------------------------------------------------
+What:
+  - The guidance in ~/.claude/CLAUDE.md asks for an outline before viewing a source file of about 300
+    lines or more, in any language, also with cat or sed. Run `install --claude-md` to get it.
+  - The basic outline (languages without a grammar) keeps static/sealed classes, constructors,
+    properties, namespaces, `static func` and pub(crate) functions. No new language was added.
+  - `savings` charges shell commands that read an outlined file. 6 new tests (177 -> 183).
+Why:
+  - From 2026-12-14 to 12-23 only 1 of 92 real calls outlined a file. The guidance named only
+    Python/TS/JS, but large views were 48% Rust, 21% C# and 8% Python, mostly through the shell.
+  - For C# the outline took `using (...)` statements for imports, and a cut outline said "0 more
+    definitions" because it could not read C# method names.
+How:
+  - ast_python.py: TYPED_MEMBER_RE and a stricter `using`; outline_fit.py uses it to name cut members.
+    SKELETON_FORMAT 2 -> 3, so old outlines are rebuilt.
+  - Definitions kept in the owner's files over 2,000 tokens: C# 65% -> 96%, GDScript 87% -> 100%,
+    PowerShell 82% -> 100%, Rust 94% -> 98%. Outlines are still about 90% smaller than the files.
+  - savings.py matches file names in shell commands; files viewed by one command share its output.
+  - Version 0.2.15 -> 0.2.16; release notes in docs/releases/v0.2.16.md. No database migration.
+
+
+
+3. v0.2.15 — SAVINGS REPORT: TOKENS SAVED MINUS THE TOOLS' OWN COST (2026-12-15)
 ------------------------------------------------------------------------
 What:
   New command `claude-token-saver-memory savings` (text, or --json), for every project at once.
@@ -50,7 +107,7 @@ How:
 
 
 
-2. v0.2.14 — RELEASE RECIPE KEEPS THE INSTALLED LABEL CURRENT (2026-12-15)
+4. v0.2.14 — RELEASE RECIPE KEEPS THE INSTALLED LABEL CURRENT (2026-12-15)
 ------------------------------------------------------------------------
 What:
   Recipe 6 (cut a release) has a last step: reinstall the uv tool and check its version label.
@@ -63,7 +120,7 @@ How:
 
 
 
-3. v0.2.14 — A CANCELLED CALL CAN'T END THE SERVER (2026-12-14)
+5. v0.2.14 — A CANCELLED CALL CAN'T END THE SERVER (2026-12-14)
 ------------------------------------------------------------------------
 What:
   Cancelling a call just as its answer waits to be sent no longer shuts the server down. Tools
@@ -83,7 +140,7 @@ How:
 
 
 
-4. v0.2.13 — LARGE CODE FILES NAME EVERY DEFINITION (2026-12-14)
+6. v0.2.13 — LARGE CODE FILES NAME EVERY DEFINITION (2026-12-14)
 ------------------------------------------------------------------------
 What:
   The default outline of a large code file grows until it names every class and function in it.
@@ -111,7 +168,7 @@ How:
 
 
 
-5. v0.2.12 — SMALL FILES COST LESS (2026-12-14)
+7. v0.2.12 — SMALL FILES COST LESS (2026-12-14)
 ------------------------------------------------------------------------
 What:
   compact_artifact no longer spends more tokens on a small file than the file is worth. Tool
@@ -132,7 +189,7 @@ How:
 
 
 
-6. v0.2.11 — LARGE DIFFS NAME EVERY FILE (2026-12-14)
+8. v0.2.11 — LARGE DIFFS NAME EVERY FILE (2026-12-14)
 ------------------------------------------------------------------------
 What:
   A git diff longer than max_tokens no longer loses files without a word. MCP tool schemas
@@ -160,7 +217,7 @@ How:
 
 
 
-7. v0.2.10 — LARGE OUTLINES SAY WHAT THEY CUT (2026-12-14)
+9. v0.2.10 — LARGE OUTLINES SAY WHAT THEY CUT (2026-12-14)
 ------------------------------------------------------------------------
 What:
   compact_artifact no longer drops the end of a large code outline without a word. Found by the
@@ -185,7 +242,7 @@ How:
 
 
 
-8. v0.2.9 — MEMORY_RECALL COUNTS ITS WHOLE RESULT (2026-12-14)
+10. v0.2.9 — MEMORY_RECALL COUNTS ITS WHOLE RESULT (2026-12-14)
 ------------------------------------------------------------------------
 What:
   memory_recall keeps its whole result, JSON included, within token_budget. Found by the soak test.
@@ -211,7 +268,7 @@ How:
 
 
 
-9. v0.2.8 — BROKEN UNICODE NO LONGER HANGS A CALL; RECALL BUDGET; SOAK TEST (2026-12-14)
+11. v0.2.8 — BROKEN UNICODE NO LONGER HANGS A CALL; RECALL BUDGET; SOAK TEST (2026-12-14)
 ------------------------------------------------------------------------
 What:
   Two bugs found by a soak test. MCP tool schemas unchanged.
@@ -241,7 +298,7 @@ How:
 
 
 
-10. v0.2.7 — RENAMES IN DIFFS, PLAIN LOG DETECTION, SEARCH_MODE (2026-12-14)
+12. v0.2.7 — RENAMES IN DIFFS, PLAIN LOG DETECTION, SEARCH_MODE (2026-12-14)
 ------------------------------------------------------------------------
 What:
   The three minor issues left over from v0.2.6. MCP tool schemas unchanged.
@@ -263,7 +320,7 @@ How:
 
 
 
-11. v0.2.6 — LOST MEMORY UPDATES, DROPPED LOG ERRORS, PRECOMPACT GAPS (2026-12-13)
+13. v0.2.6 — LOST MEMORY UPDATES, DROPPED LOG ERRORS, PRECOMPACT GAPS (2026-12-13)
 ------------------------------------------------------------------------------
 What:
   Four bugs found by a manual check; each was reproduced first. MCP tool schemas unchanged.
@@ -292,7 +349,7 @@ How:
 
 
 
-12. v0.2.5 — WINDOWS SERVER HANG; PRECOMPACT SAVED STALE ERRORS (2026-12-13)
+14. v0.2.5 — WINDOWS SERVER HANG; PRECOMPACT SAVED STALE ERRORS (2026-12-13)
 ------------------------------------------------------------------------
 What:
   Found by the first live check in real Claude Code sessions. MCP tool schemas unchanged.
@@ -324,7 +381,7 @@ How:
 
 
 
-13. v0.2.4 — DEFERRED AUDIT ITEMS; WINDOWS HOOKS FIXED (2026-12-13)
+15. v0.2.4 — DEFERRED AUDIT ITEMS; WINDOWS HOOKS FIXED (2026-12-13)
 -----------------------------------------------------------------
 What:
   Closes every item v0.2.3 left open. MCP tool schemas unchanged. 13 new tests (86 -> 99).
@@ -356,7 +413,7 @@ How:
   - Version 0.2.3 -> 0.2.4; release notes in docs/releases/v0.2.4.md.
 
 
-14. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
+16. v0.2.3 — INDEPENDENT AUDIT FIXES (2026-12-10)
 -----------------------------------------------
 What:
   An outside, line-by-line audit of v0.2.2 found 28 issues (report: docs/audit/AUDIT_REPORT_v1.0.md,
@@ -420,7 +477,7 @@ How:
     notes in docs/releases/v0.2.3.md.
 
 
-15. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
+17. v0.2.2 — PRUNE --ALL; AUTOMATIC RELEASES (2026-12-10)
 ------------------------------------------------------
 What:
   - `claude-token-saver-memory prune --all [--days N] [--dry-run]` cleans every project database
@@ -450,7 +507,7 @@ How:
     data is never changed by that.
 
 
-16. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
+18. v0.2.1 — SCHEMA VERSIONING AND MIGRATIONS (2026-12-10)
 --------------------------------------------------------
 What:
   - db/schema.py: every memory database now records its layout version in SQLite's built-in
@@ -476,7 +533,7 @@ How:
     Hooks still exit 0 (the error goes to stderr).
 
 
-17. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
+19. v0.2.0 — HANDOFF NEXT STEPS (2026-12-10)
 -------------------------------------------
 Release: version 0.1.2 -> 0.2.0 (minor bump: new features, no breaking changes to tool schemas).
 Each part below was its own commit on main. Tests: 46 -> 57.
@@ -548,7 +605,7 @@ How:
     a transaction). Folding metrics keeps `estimated_tokens_saved` in `status` unchanged.
 
 
-18. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
+20. v0.2.0 — CLAUDE CODE TAKEOVER FILES (2026-12-10)
 ---------------------------------------------------
 What:
   - Added CLAUDE.md (project memory for Claude Code).
@@ -570,7 +627,7 @@ How:
   - No code changes. Shipped as part of v0.2.0.
 
 
-19. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
+21. v0.1.2 — SECURITY HARDENING AND DOCUMENTATION (2026-12-06)
 ------------------------------------------------------------
 What:
   - Path confinement tightened (files.py, server.py): reject other drives, UNC paths, NUL bytes;
@@ -592,7 +649,7 @@ How:
   - Commits 0c5d177 (security), ec9c22d (manual), 9665569 (tutorial).
 
 
-20. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
+22. v0.1.1 — CODE OPTIMIZATION PASS F-001..F-019 (2026-12-03)
 ------------------------------------------------------------
 What:
   - Behavior-preserving cleanup in 20 commits tagged optimize(F-NNN): shared helpers for CLI
@@ -605,7 +662,7 @@ How:
   - Commits a040d6b .. 599021d, then 960464a bumped the version to 0.1.1.
 
 
-21. v0.1.0 — RELEASE HARDENING (2026-12-03)
+23. v0.1.0 — RELEASE HARDENING (2026-12-03)
 -------------------------------------------------
 What:
   - Hardened security, cross-platform hooks, hybrid recall, and compaction.
@@ -615,7 +672,7 @@ How:
   - Commit b0fdc88.
 
 
-22. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
+24. v0.1.0 — INITIAL IMPLEMENTATION (2026-12-03)
 -----------------------------------------------
 What:
   - Repository created; full MCP server implemented: four tools, SQLite FTS5 + sqlite-vec store,

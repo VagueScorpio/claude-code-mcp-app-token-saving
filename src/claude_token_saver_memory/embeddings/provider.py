@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from claude_token_saver_memory.config import DEFAULT_EMBED_MODEL, EMBEDDING_DIM
@@ -90,10 +92,13 @@ class FastEmbedProvider:
         model_name: str = DEFAULT_EMBED_MODEL,
         dim: int | None = None,
         enabled: bool = True,
+        cache_dir: Path | None = None,
     ) -> None:
         self._model_name = model_name
         self._dim = dim if dim is not None else (EMBEDDING_DIM if model_name == DEFAULT_EMBED_MODEL else 0)
         self._enabled = enabled
+        # fastembed's own default is the temp folder, which cleanup tools empty.
+        self._cache_dir = None if os.environ.get("FASTEMBED_CACHE_PATH") else cache_dir
         self._model: object | None = None
         self._failed_at: float | None = None
         self._last_error: str | None = None
@@ -129,7 +134,8 @@ class FastEmbedProvider:
             try:
                 from fastembed import TextEmbedding
 
-                self._model = TextEmbedding(model_name=self._model_name)
+                options = {"cache_dir": str(self._cache_dir)} if self._cache_dir else {}
+                self._model = TextEmbedding(model_name=self._model_name, **options)
                 self._failed_at = None
                 return self._model
             except Exception as exc:  # offline before first download, broken install, ...

@@ -1,7 +1,7 @@
 # Blueprint — claude-token-saver-memory
 
 A build prompt for Claude Code. It describes the project well enough to rebuild it from scratch,
-or to extend it without breaking its design. It was reverse-engineered from the v0.1.2 code, updated for v0.2.2
+or to extend it without breaking its design. It was reverse-engineered from the v0.1.2 code, updated for v0.2.16
 (originally written with Gemini Antigravity). Every rule that affects the build is written here,
 because the person running this prompt may not have any other context.
 
@@ -78,7 +78,7 @@ Key ideas:
 
 | Item | Choice |
 | --- | --- |
-| Python | >= 3.11 (CI: 3.11, 3.12, 3.13 on windows-latest and ubuntu-latest) |
+| Python | >= 3.11 (CI: 3.11 to 3.14 on windows-latest and ubuntu-latest) |
 | Packaging | Hatchling; `uv` for sync/lock/run; console script `claude-token-saver-memory` |
 | MCP | `mcp>=1.2,<2` using `FastMCP` over stdio |
 | Storage | stdlib `sqlite3` with FTS5 + WAL; `sqlite-vec>=0.1.6` (platform-gated marker) |
@@ -114,7 +114,7 @@ src/claude_token_saver_memory/
   db/schema.py  db/store.py
   embeddings/provider.py
   compaction/router.py  compaction/ast_python.py  compaction/ast_typescript.py
-  compaction/log_folder.py  compaction/diff_compactor.py
+  compaction/log_folder.py  compaction/diff_compactor.py  compaction/outline_fit.py
   hooks/session_start.py  hooks/pre_compact.py  hooks/installer.py
 ```
 
@@ -133,7 +133,7 @@ One database file per project: `<memory_dir>/<project_hash>.db`.
   `dim`, `model`, `updated_at`.
 - **memories_vec** — optional sqlite-vec `vec0` table `(memory_id TEXT PRIMARY KEY, embedding float[dim])`.
   If the stored dim differs from the current model's dim, drop, recreate, and refill from `memory_embeddings`.
-- **artifact_cache** — `file_hash` key `"<language>:<sha256>"`, `file_path`, `language`,
+- **artifact_cache** — `file_hash` key `"<language>:v<SKELETON_FORMAT>:<sha256>"`, `file_path`, `language`,
   `compacted_content`, token counts.
 - **token_metrics** — event log (`event_type`, `original_tokens`, `returned_tokens`) used by `status`
   to estimate tokens saved.
@@ -160,8 +160,7 @@ raising.
 | Tool | Inputs | Behavior |
 | --- | --- | --- |
 | `memory_checkpoint` | `category`, `summary`, `raw_context?`, `file_refs?` | Truncate summary to 100 tokens (warn if cut). Hash file_refs (confined to project root, POSIX paths, deduped). Dedup within same project/branch/category: exact normalized-text match, or cosine >= 0.92 with same model and dim → keep the newest summary (a replaced one goes to raw_context as `Earlier wording: ...`), merge raw_context (append with `---`, then keep only the newest 8000 tokens) and file_refs, return `status: "deduplicated"` + similarity. `task_state` dedups on exact text only; a new one retires the previous active one on the branch. Returns id, status, token_cost, file_refs_count. |
-| `memory_recall` | `query`, `token_budget=500` (clamped 100..2000), `category?`, `branch?` | Hybrid search (section 8). Greedy-pack results so the whole JSON result (indented by 2, as the SDK sends it) fits the budget; a result that cannot fit
-even without flags is skipped before its files are hashed. Always return at least one result: flags shortened to a count, then the summary cut. Returns `branch`, `search_mode` (hybrid / fts5 / vector / recent), `tokens_used` (size of the whole result), `token_budget`, `truncated_by_budget`, and per memory: id, category, summary, plus `branch` if it differs, `stale` flags if any, `expandable: true` if raw_context exists. Bumps access_count and logs a progressive-disclosure metric. |
+| `memory_recall` | `query`, `token_budget=500` (clamped 100..2000), `category?`, `branch?` | Hybrid search (section 8). Greedy-pack results so the whole JSON result (indented by 2, as the SDK sends it) fits the budget; a result that cannot fit even without flags is skipped before its files are hashed. Always return at least one result: flags shortened to a count, then the summary cut. Returns `branch`, `search_mode` (hybrid / fts5 / vector / recent), `tokens_used` (size of the whole result), `token_budget`, `truncated_by_budget`, and per memory: id, category, summary, plus `branch` if it differs, `stale` flags if any, `expandable: true` if raw_context exists. Bumps access_count and logs a progressive-disclosure metric. |
 | `memory_expand` | `memory_id`, `max_tokens=1500` (clamped 50..8000) | Return raw_context truncated to budget plus live per-file status (fresh / stale / missing / unhashed). Scoped to the current project_hash and active rows. |
 | `compact_artifact` | `content?` or `file_path?`, `kind=auto|code|log|diff`, `max_tokens=0` (automatic), `save_summary=false` | Compact via section 9. File reads are confined to allowed roots and capped at 5 MiB. Returns kind, language, original/compacted tokens, savings_pct, cache_hit, content. Inputs under 300 tokens get only kind and content. If compacting saves less than 20% or 25 tokens, the whole input is returned with `complete: true`. With `save_summary`, also store a `file_summary` memory and return its id. Errors come back as `{"error": ...}`. |
 
@@ -186,7 +185,7 @@ ANSI codes, `npm ERR!`, `pytest` → log). Text without a file name, or named `.
 a log when lines with severity words or timestamps (`ERROR ...`, `level=error`) outnumber code lines.
 Everything else is code.
 
-**Code** — Tree-sitter skeleton, cached by `"<language>:v<SKELETON_FORMAT>:<LF-normalized sha256>"` (currently `v2`) in `artifact_cache`:
+**Code** — Tree-sitter skeleton, cached by `"<language>:v<SKELETON_FORMAT>:<LF-normalized sha256>"` (currently `v4`) in `artifact_cache`:
 keep module docstring (truncated ~260 chars), imports, class headers, decorators, function signatures
 (multi-line signatures re-indented), `if`/`try`/`with` blocks at module or class level (headers kept,
 only the definitions and imports inside), docstrings (truncated ~220 chars, quotes kept valid), and
@@ -276,7 +275,7 @@ or returns the command to run manually.
 | `hook session-start` / `hook pre-compact` | Hook entry points (section 10). |
 | `install [--claude-md] [--register-mcp] [--uninstall] [--settings-path P] [--claude-md-path P]` | Set up Claude Code. |
 | `status [--cwd DIR]` | Project root, hash, branch, DB path, counts by category, embeddings, cache entries, estimated tokens saved. |
-| `savings [--json] [--transcripts-dir DIR]` | Read-only. Scan `~/.claude/projects/**/*.jsonl` (or `$CLAUDE_CONFIG_DIR/projects`): original size of compacted inputs (a file counts once per transcript) minus tool arguments and results, later `Read`s of an outlined file (capped at its size), SessionStart notes, and tool descriptions (`TOOL_DESCRIPTIONS_TOKENS` per session that used a tool). Records copied into forked sessions count once. |
+| `savings [--json] [--transcripts-dir DIR]` | Read-only. Scan `~/.claude/projects/**/*.jsonl` (or `$CLAUDE_CONFIG_DIR/projects`): original size of compacted inputs (a file counts once per transcript) minus tool arguments and results, later `Read`s and shell views of an outlined file (capped at its size), SessionStart notes, and tool descriptions (`TOOL_DESCRIPTIONS_TOKENS` per session that used a tool). Records copied into forked sessions count once. |
 | `prune [--days 30] [--dry-run] [--cwd DIR \| --all]` | Delete retired memories (and their embeddings/vectors) and cache rows older than N days; replace old metric rows with one summed row per event_type (totals preserved); VACUUM. Never touches active memories. `--all` runs this on every `<16 hex>.db` in the memory dir (other files untouched), reports per-DB results and totals, continues past a failing DB, and exits 1 if any failed. |
 | `doctor [--warmup]` | Check FTS5, sqlite-vec, tree-sitter Python and TypeScript grammars, fastembed; `--warmup` downloads/loads the model. |
 
@@ -324,14 +323,14 @@ hash file cap 50 MiB, compact file cap 5 MiB.
 
 pytest, fully offline. Fixtures in `tests/conftest.py`: `DeterministicEmbedder` (384-dim
 feature hashing via blake2b), `temp_config` (memory dir in tmp_path), `sample_repo` (a small
-`src/auth.py`). Current suite: 177 tests across compaction, file hashing, hooks, MCP tools,
+`src/auth.py`). Current suite: 183 tests across compaction, file hashing, hooks, MCP tools,
 security hardening, store/search, schema migrations, prune, and TypeScript outlines. Cover every rule in section 13 with a test.
 
 ## 15. Docs, versions, and releases
 
 - Docs: `README.md` (quickstart), `docs/DESIGN.md`, `docs/USER_MANUAL.md`, `docs/TUTORIAL_ELI5.md`,
   this blueprint, `docs/HANDOFF.md`, and the root `CLAUDE.md`.
-- Version lives in `pyproject.toml` and `__init__.py` (currently 0.2.2; the owner chose not to reset to 1.0).
+- Version lives in `pyproject.toml` and `__init__.py` (currently 0.2.16; the owner chose not to reset to 1.0).
   Raise it with each change and log it in `CHANGELOG.txt`.
 - Releases are automatic: `.github/workflows/release.yml` runs when CI succeeds on `main`, reads the
   version (`.github/scripts/release_info.py` fails if `pyproject.toml` and `__init__.py` differ), and if

@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from claude_token_saver_memory.config import claude_config_dir
+
 CLAUDE_MD_START = "<!-- claude-token-saver-memory:start -->"
 CLAUDE_MD_END = "<!-- claude-token-saver-memory:end -->"
 
@@ -21,7 +23,8 @@ CLAUDE_MD_SNIPPET = f"""{CLAUDE_MD_START}
 ## Local Working Memory (`claude-token-saver-memory`)
 - Before running broad codebase searches (`grep`/`find`) on an existing module, call `memory_recall` with a `400` token budget.
 - Whenever you resolve a non-obvious bug, finalize an architectural choice, or pause mid-task, call `memory_checkpoint` with a concise summary (<=100 tokens) and affected `file_refs`.
-- Use `memory_expand` only for specific `memory_id`s you need full details from, and use `compact_artifact` to outline large Python/TypeScript/JavaScript files or fold noisy test logs/diffs.
+- Before viewing a source file of about 300 lines or more, in any language and also with `cat` or `sed`, call `compact_artifact` with its `file_path` (one call per file), then read only the lines you need. Skip it when you need the whole file. Also use it to fold noisy test logs/diffs.
+- Use `memory_expand` only for specific `memory_id`s you need full details from.
 {CLAUDE_MD_END}
 """
 
@@ -98,6 +101,8 @@ def _strip_our_commands(entries: list[Any]) -> tuple[list[Any], int]:
 
 def _atomic_write_text(path: Path, content: str) -> None:
     """Atomically write UTF-8 text via a sibling temporary file and os.replace."""
+    if path.is_symlink():  # dotfiles: replace the real file, not the link
+        path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
@@ -145,7 +150,7 @@ def _backup_settings_file(target_settings: Path) -> Path | None:
 def _load_json_file(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
-    raw = path.read_text(encoding="utf-8").strip()
+    raw = path.read_text(encoding="utf-8-sig").strip()
     if not raw:
         return {}
     data = json.loads(raw)
@@ -155,7 +160,31 @@ def _load_json_file(path: Path) -> dict[str, Any]:
 
 
 def _resolve_settings_path(settings_path: Path | None) -> Path:
-    return settings_path or (Path.home() / ".claude" / "settings.json")
+    return settings_path or claude_config_dir() / "settings.json"
+
+
+def _find_claude_md_block(text: str) -> tuple[int, int] | None:
+    """Start and end of our marked block, or None.
+
+    An end marker belongs to the last start marker before it. A start marker that lost its end
+    marker is skipped, because the text after it is the user's own.
+    """
+    pos = 0
+    while (end := text.find(CLAUDE_MD_END, pos)) != -1:
+        start = text.rfind(CLAUDE_MD_START, pos, end)
+        pos = end + len(CLAUDE_MD_END)
+        if start != -1:
+            return start, pos
+    return None
+
+
+def _write_claude_md(path: Path, old: str, new: str) -> None:
+    """Write CLAUDE.md if it changes, keeping the previous text as CLAUDE.md.bak."""
+    if new == old:
+        return
+    if old:
+        _atomic_write_text(path.with_name(f"{path.name}.bak"), old)
+    _atomic_write_text(path, new)
 
 
 def install_hooks(
@@ -190,25 +219,20 @@ def install_hooks(
     _atomic_write_text(target_settings, json.dumps(data, indent=2) + "\n")
 
     claude_md_updated = False
-    target_md = claude_md_path or (Path.home() / ".claude" / "CLAUDE.md")
+    target_md = claude_md_path or claude_config_dir() / "CLAUDE.md"
     if update_claude_md:
         target_md.parent.mkdir(parents=True, exist_ok=True)
         existing_md = target_md.read_text(encoding="utf-8") if target_md.exists() else ""
-        start_idx = existing_md.find(CLAUDE_MD_START)
-        end_idx = (
-            existing_md.find(CLAUDE_MD_END, start_idx + len(CLAUDE_MD_START))
-            if start_idx != -1
-            else -1
-        )
-        if start_idx != -1 and end_idx != -1:
-            before = existing_md[:start_idx].rstrip()
-            after = existing_md[end_idx + len(CLAUDE_MD_END) :].lstrip()
+        span = _find_claude_md_block(existing_md)
+        if span:
+            before = existing_md[: span[0]].rstrip()
+            after = existing_md[span[1] :].lstrip()
             pieces = [p for p in (before, CLAUDE_MD_SNIPPET.strip(), after) if p]
             new_md = "\n\n".join(pieces) + "\n"
         else:
             sep = "\n\n" if existing_md.strip() else ""
             new_md = f"{existing_md.rstrip()}{sep}{CLAUDE_MD_SNIPPET.strip()}\n"
-        _atomic_write_text(target_md, new_md)
+        _write_claude_md(target_md, existing_md, new_md)
         claude_md_updated = True
 
     mcp_cmd = ["claude", "mcp", "add", "-s", "user", HOOK_MARKER, "--", *_cli_argv(["serve"])]
@@ -256,16 +280,13 @@ def _remove_claude_md_block(target_md: Path) -> bool:
     if not target_md.exists():
         return False
     existing_md = target_md.read_text(encoding="utf-8")
-    start_idx = existing_md.find(CLAUDE_MD_START)
-    if start_idx == -1:
+    span = _find_claude_md_block(existing_md)
+    if span is None:
         return False
-    end_idx = existing_md.find(CLAUDE_MD_END, start_idx + len(CLAUDE_MD_START))
-    if end_idx == -1:
-        return False
-    before = existing_md[:start_idx].rstrip()
-    after = existing_md[end_idx + len(CLAUDE_MD_END) :].lstrip()
+    before = existing_md[: span[0]].rstrip()
+    after = existing_md[span[1] :].lstrip()
     pieces = [p for p in (before, after) if p]
-    _atomic_write_text(target_md, ("\n\n".join(pieces) + "\n") if pieces else "")
+    _write_claude_md(target_md, existing_md, ("\n\n".join(pieces) + "\n") if pieces else "")
     return True
 
 
@@ -302,7 +323,7 @@ def uninstall_hooks(
         "removed": removed,
     }
     if update_claude_md:
-        target_md = claude_md_path or (Path.home() / ".claude" / "CLAUDE.md")
+        target_md = claude_md_path or claude_config_dir() / "CLAUDE.md"
         result["claude_md_path"] = str(target_md)
         result["claude_md_block_removed"] = _remove_claude_md_block(target_md)
     return result

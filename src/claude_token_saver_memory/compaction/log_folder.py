@@ -6,7 +6,7 @@ import re
 
 from claude_token_saver_memory.tokens import estimate_tokens, truncate_to_tokens
 
-_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _PASSING_TEST_RE = re.compile(
     r"^\s*(?:"
     r".*\bPASSED\b(?:\s*\[\s*\d+%\])?$|"
@@ -17,6 +17,8 @@ _PASSING_TEST_RE = re.compile(
     r"test\s+\S+\s+\.\.\.\s+ok$"
     r")"
 )
+# "Total: 2 FAILED, 5 PASSED" is a result, not a passing test.
+_TOTAL_RE = re.compile(r"\bFAILED\b|(?i:\b\d+\s+(?:failed|passed|errors?)\b)")
 _INTERNAL_FRAME_RE = re.compile(
     r"(?:site-packages|dist-packages|node_modules|/usr/lib/python|\\Lib\\|"
     r"<frozen\s+|_pytest/|pluggy/|internal/modules|node:internal)"
@@ -90,7 +92,7 @@ def fold_log_output(content: str, max_tokens: int = 600) -> str:
         stripped = line.strip()
         if not stripped:
             continue
-        if _PASSING_TEST_RE.match(line):
+        if _PASSING_TEST_RE.match(line) and not _TOTAL_RE.search(line):
             passing_count += 1
             py_followup = 0
             continue
@@ -157,8 +159,15 @@ _CUT_MARKER = "[... log cut to fit token budget ...]"
 def _fit_keeping_summary(lines: list[str], max_tokens: int) -> str:
     """Cut an over-budget log from the middle so the final summary lines (e.g. `3 failed`) survive."""
     tail_idx = [i for i, ln in enumerate(lines) if _SUMMARY_LINE_RE.search(ln)][-4:]
-    if not tail_idx:
-        return truncate_to_tokens("\n".join(lines), max_tokens)[0]
+    if len(lines) == 1:
+        return truncate_to_tokens(lines[0], max_tokens)[0]
+    if not tail_idx:  # no summary: the end still says how the run finished
+        count = 1
+        while count < len(lines) - 1 and (
+            estimate_tokens("\n".join(lines[-count - 1 :])) <= max_tokens // 3
+        ):
+            count += 1
+        tail_idx = list(range(len(lines) - count, len(lines)))
     tail, _ = truncate_to_tokens("\n".join(lines[i] for i in tail_idx), max(1, max_tokens // 3))
     skip = set(tail_idx)
     body = "\n".join(ln for i, ln in enumerate(lines) if i not in skip)

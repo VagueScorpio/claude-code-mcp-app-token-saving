@@ -168,7 +168,7 @@ def _cmd_doctor(warmup: bool) -> int:
 
         report["fastembed_installed"] = True
         if warmup and not cfg.disable_embeddings:
-            provider = FastEmbedProvider(model_name=cfg.embed_model)
+            provider = FastEmbedProvider(model_name=cfg.embed_model, cache_dir=cfg.models_dir)
             ok = provider.warmup()
             report["fastembed_warmup"] = ok if ok else f"failed: {provider.last_error}"
     except Exception as exc:

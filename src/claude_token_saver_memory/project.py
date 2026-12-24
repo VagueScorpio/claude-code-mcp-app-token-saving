@@ -20,6 +20,20 @@ class ProjectContext:
 
 
 def _run_git(args: list[str], cwd: Path) -> str | None:
+    """Output of a git command; None if it fails or git is missing.
+
+    Raises TimeoutError when git is too slow twice. Treating that as "not a repository" would
+    open another, empty database.
+    """
+    for timeout in _GIT_TIMEOUTS:
+        try:
+            return _git_output(args, cwd, timeout)
+        except subprocess.TimeoutExpired:
+            continue
+    raise TimeoutError(f"git did not answer in time in {cwd}; try again.")
+
+
+def _git_output(args: list[str], cwd: Path, timeout: float) -> str | None:
     try:
         proc = subprocess.run(
             ["git", *args],
@@ -29,13 +43,13 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=3,
+            timeout=timeout,
             check=False,
         )
         if proc.returncode == 0:
             out = proc.stdout.strip()
             return out or None
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         pass
     return None
 
@@ -45,10 +59,13 @@ def changed_files_since(root: Path, since: float) -> list[str]:
 
     Paths are relative to `root`, which must be the repository root. Empty outside a repository.
     """
-    listed = [
-        _run_git(["diff", "--name-only", "-z", "HEAD"], root),
-        _run_git(["ls-files", "--others", "--exclude-standard", "-z"], root),
-    ]
+    try:
+        listed = [
+            _run_git(["diff", "--name-only", "-z", "HEAD"], root),
+            _run_git(["ls-files", "--others", "--exclude-standard", "-z"], root),
+        ]
+    except TimeoutError:  # a hint for the notes, not worth failing for
+        return []
     found: list[tuple[float, str]] = []
     for name in {n for out in listed if out for n in out.split("\0") if n}:
         try:
@@ -60,6 +77,7 @@ def changed_files_since(root: Path, since: float) -> list[str]:
     return [name for _, name in sorted(found)]
 
 
+_GIT_TIMEOUTS = (3, 8)  # seconds; the second try is for a busy PC
 _SCP_REMOTE_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")
 _WIN_PATH_RE = re.compile(r"^[A-Za-z]:[/\\]")
 
@@ -73,8 +91,11 @@ def _normalize_remote_url(url: str) -> str:
         u = u[:-4].rstrip("/")
 
     if "://" in u:
-        parts = urlsplit(u)
-        host = (parts.hostname or "").lower()
+        try:
+            parts = urlsplit(u)
+            host = (parts.hostname or "").lower()
+        except ValueError:  # malformed, e.g. "https://[bad/x"
+            return u.lower()
         path = parts.path.lstrip("/")
         if host:
             return f"{host}/{path}".rstrip("/").lower()
@@ -154,8 +175,8 @@ def detect_project_context(
             )
         else:
             project_hash = _project_hash(root, "path:", memory_dir)
-        branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], root)
-        if not branch or branch == "HEAD":
+        branch = _run_git(["symbolic-ref", "--short", "HEAD"], root)  # works before the first commit
+        if not branch:
             sha = _run_git(["rev-parse", "--short", "HEAD"], root)
             branch = f"detached-{sha}" if sha else "default"
     else:

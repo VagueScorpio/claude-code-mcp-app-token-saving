@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from claude_token_saver_memory.config import TOOL_DESCRIPTIONS_TOKENS
+from claude_token_saver_memory.config import TOOL_DESCRIPTIONS_TOKENS, claude_config_dir
 from claude_token_saver_memory.tokens import estimate_tokens
 
 _TOOL_RE = re.compile(
@@ -22,6 +22,13 @@ _TOOL_RE = re.compile(
     r"(memory_checkpoint|memory_recall|memory_expand|compact_artifact)$"
 )
 _BOOTSTRAP_TAG = "<session-bootstrap"
+_SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+_VIEW_COMMAND_RE = re.compile(
+    r"\b(?:cat|sed|head|tail|awk|less|more|nl|bat|grep|rg|type|Get-Content|gc|Select-String)\b", re.I
+)
+_SHELL_WORD_RE = re.compile(r"\"([^\"\n]+)\"|'([^'\n]+)'|([^\s\"'|;&<>()]+)")
+_FILE_NAME_RE = re.compile(r"[\w-]\.[A-Za-z]\w{0,7}$")
+_GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])/")
 
 
 @dataclass
@@ -113,8 +120,7 @@ class SavingsReport:
 
 def default_transcripts_dir() -> Path:
     """Where Claude Code keeps its transcripts (it honors CLAUDE_CONFIG_DIR)."""
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
-    return (Path(config_dir).expanduser() if config_dir else Path.home() / ".claude") / "projects"
+    return claude_config_dir() / "projects"
 
 
 def _result_text(block: dict[str, Any]) -> str:
@@ -132,7 +138,7 @@ def _original_tokens(result_text: str) -> int:
     """Size of the input a compact_artifact result stands for; 0 for an error."""
     try:
         data = json.loads(result_text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return 0
     if not isinstance(data, dict) or not isinstance(data.get("content"), str):
         return 0
@@ -147,11 +153,38 @@ def _path_key(path: Any, cwd: str) -> str | None:
     return os.path.normcase(os.path.normpath(os.path.join(cwd, path)))
 
 
+def _viewed_files(command: str, outlined: dict[str, int]) -> tuple[list[str], int]:
+    """Outlined files a shell command prints, and how many files it names in all."""
+    if not _VIEW_COMMAND_RE.search(command):
+        return [], 0
+    names: set[str] = set()
+    for groups in _SHELL_WORD_RE.findall(command):
+        word = next((group for group in groups if group), "")
+        if _FILE_NAME_RE.search(word):
+            word = _GIT_BASH_DRIVE_RE.sub(r"\1:/", word)
+            names.add(os.path.normcase(os.path.normpath(word)))
+    # The command may have changed folder first, so a relative name matches by its last parts.
+    found = [
+        key for key in outlined if any(key == n or key.endswith(os.sep + n) for n in names)
+    ]
+    return found, len(names)
+
+
 def _blocks(record: dict[str, Any]) -> Iterator[dict[str, Any]]:
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):
         yield from (block for block in content if isinstance(block, dict))
+
+
+@dataclass
+class _Pending:
+    """A call whose result hasn't been read yet."""
+
+    tool: str
+    files: list[str] = field(default_factory=list)  # path keys
+    named: int = 1  # files the call names, outlined or not; they share its output
+    counted: bool = True  # False for a record copied from an earlier session
 
 
 class _Collector:
@@ -181,7 +214,7 @@ class _Collector:
 
     def read_file(self, path: Path) -> None:
         start_cwd = ""
-        pending: dict[str, tuple[str, str | None]] = {}  # tool_use id -> (tool, file path key)
+        pending: dict[str, _Pending] = {}  # by tool_use id
         outlined: dict[str, int] = {}  # file path key -> tokens a later read can still take back
         with path.open(encoding="utf-8", errors="replace") as lines:
             for line in lines:
@@ -190,13 +223,13 @@ class _Collector:
                     "claude-token-saver-memory__" in line
                     or _BOOTSTRAP_TAG in line
                     or (not start_cwd and '"cwd"' in line)
-                    or (outlined and '"Read"' in line)
+                    or (outlined and any(f'"{name}"' in line for name in ("Read", *_SHELL_TOOLS)))
                     or (pending and "tool_result" in line)
                 ):
                     continue
                 try:
                     record = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue  # a line still being written, or damaged
                 if not isinstance(record, dict):
                     continue
@@ -242,20 +275,31 @@ class _Collector:
         record: dict[str, Any],
         block: dict[str, Any],
         cwd: str,
-        pending: dict[str, tuple[str, str | None]],
+        pending: dict[str, _Pending],
         outlined: dict[str, int],
     ) -> None:
         name = str(block.get("name") or "")
         args = block.get("input") if isinstance(block.get("input"), dict) else {}
         match = _TOOL_RE.match(name)
         if match is None:
-            path_key = _path_key(args.get("file_path"), cwd) if name == "Read" else None
-            if path_key in outlined and self._is_new(block.get("id")):
-                pending[block["id"]] = ("Read", path_key)
-            return
-        if not self._is_new(block.get("id")):
+            view = _Pending("view")
+            if name == "Read":
+                path_key = _path_key(args.get("file_path"), cwd)
+                view.files = [path_key] if path_key in outlined else []
+            elif name in _SHELL_TOOLS and outlined:
+                view.files, view.named = _viewed_files(str(args.get("command") or ""), outlined)
+            if view.files and isinstance(block.get("id"), str):
+                view.counted = self._is_new(block["id"])
+                pending[block["id"]] = view
             return
         tool = match.group(1)
+        if not self._is_new(block.get("id")):
+            if tool == "compact_artifact" and isinstance(block.get("id"), str):
+                # Copied from an earlier session: not counted again, but later reads here are.
+                base = args.get("cwd") if isinstance(args.get("cwd"), str) else cwd
+                key = _path_key(args.get("file_path"), base)
+                pending[block["id"]] = _Pending(tool, [key] if key else [], counted=False)
+            return
         self._used(project, session, record)
         if session not in self._sessions_with_calls:
             self._sessions_with_calls.add(session)
@@ -265,36 +309,40 @@ class _Collector:
         if tool == "compact_artifact":
             project.compact_tokens += tokens
             base = args.get("cwd") if isinstance(args.get("cwd"), str) else cwd
-            pending[block["id"]] = (tool, _path_key(args.get("file_path"), base))
+            key = _path_key(args.get("file_path"), base)
+            pending[block["id"]] = _Pending(tool, [key] if key else [])
         else:
             project.memory_tokens += tokens
-            pending[block["id"]] = (tool, None)
+            pending[block["id"]] = _Pending(tool)
 
     def _count_result(
         self,
         project: ProjectSavings,
         block: dict[str, Any],
-        pending: dict[str, tuple[str, str | None]],
+        pending: dict[str, _Pending],
         outlined: dict[str, int],
     ) -> None:
         call = pending.pop(str(block.get("tool_use_id")), None)
         if call is None:
             return
-        tool, path_key = call
         text = _result_text(block)
         tokens = estimate_tokens(text)
-        if tool == "Read":
+        if call.tool == "view":
             # Without the outline the file would have been read once, so never take back more.
-            taken = min(tokens, outlined.get(path_key or "", 0))
-            project.follow_up_tokens += taken
-            if path_key in outlined:
+            for path_key in call.files:
+                taken = min(tokens // call.named, outlined[path_key])
+                if call.counted:
+                    project.follow_up_tokens += taken
                 outlined[path_key] -= taken
-        elif tool == "compact_artifact":
+        elif call.tool == "compact_artifact":
+            path_key = call.files[0] if call.files else None
             original = _original_tokens(text)
-            project.compact_tokens += tokens
+            if call.counted:
+                project.compact_tokens += tokens
             # A second outline of a file replaces no second full read: credit the file once.
             if path_key is None or path_key not in outlined:
-                project.original_tokens += original
+                if call.counted:
+                    project.original_tokens += original
                 if path_key and original:
                     outlined[path_key] = original
         else:

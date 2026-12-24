@@ -155,7 +155,9 @@ def _read_tail_lines(
     data = b"".join(reversed(chunks))
     if pos > 0 and b"\n" in data:
         data = data.split(b"\n", 1)[1]
-    lines = replace_lone_surrogates(data).decode("utf-8", errors="replace").splitlines()
+    text = replace_lone_surrogates(data).decode("utf-8", errors="replace")
+    # splitlines() would also split at U+2028 and the like, which JSON allows inside a record.
+    lines = text.replace("\r\n", "\n").removesuffix("\n").split("\n")
     return lines[-max_lines:] if len(lines) > max_lines else lines
 
 

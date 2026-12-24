@@ -97,6 +97,11 @@ class Config:
             allowed_roots=allowed_roots,
         )
 
+    @property
+    def models_dir(self) -> Path:
+        """Where the embedding model is kept."""
+        return self.memory_dir / "models"
+
     def db_path_for(self, project_hash: str, *, create_dir: bool = True) -> Path:
         if create_dir:
             self.memory_dir.mkdir(parents=True, exist_ok=True)
@@ -106,6 +111,12 @@ class Config:
                 except OSError:
                     pass
         return self.memory_dir / f"{project_hash}.db"
+
+
+def claude_config_dir() -> Path:
+    """Claude Code's own folder: ~/.claude, or CLAUDE_CONFIG_DIR if that is set."""
+    custom = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    return Path(custom).expanduser() if custom else Path.home() / ".claude"
 
 
 def configure_utf8_stdio() -> None:
